@@ -166,3 +166,129 @@ every consumer reads them from the session.
 **`fuzz/fuzz_smoke.cpp` is an empty libFuzzer target.** It exists so
 `-DBGREMOVE_FUZZ=ON` has something to build. The per-decoder targets replace it in
 Phase 2.
+
+## 2026-11-17, Phase 2
+
+### Libraries
+
+**ONNX Runtime from Homebrew is about half the speed of Microsoft's build.** I timed
+the same model and input in a small C++ program linked against each. Homebrew's
+1.32.0 took 18–21 s per run on CPU, while the `libonnxruntime` dylib from the PyPI
+wheel (also 1.32.0) took about 9.5 s. The machine was under load, but the ratio held
+across runs. I stayed on Homebrew because the kickoff asks for it. I haven't checked
+whether the two builds give identical outputs.
+
+One 12 MP run took 11.4 s in total, 8.7 s of it inference, at a quiet moment. When
+the machine was busy, inference alone took up to 24 s. So the CPU target of 30 s
+holds, but without much room. Microsoft's prebuilt release would be the obvious
+switch if CPU speed matters before Phase 4.
+
+**zlib-ng isn't used.** Homebrew's libspng links the system zlib, and swapping it
+would mean building libspng ourselves. Compression level 2 on a 12 MP image takes
+under a second, so it can wait until there's a measurement that says otherwise.
+
+**The fuzz build needs lld on macOS.** Apple's linker can't read objects from
+Homebrew's LLVM 22, so the fuzz targets link with `ld64.lld` (`brew install lld`).
+UBSan's `function` check is turned off there because, with ASan and lld together, it
+breaks C++ exception unwinding: every thrown decode error turned into an abort.
+
+### Matching the Python reference
+
+**The resampler follows Pillow 13's pass order, not always horizontal first.** Pillow
+now runs the vertical pass first when the height shrinks by more than twice as much
+as the width. The kickoff describes horizontal-then-vertical, which was Pillow's old
+behavior, and on portrait images that differed from current PIL by one level in a few
+thousand values. Following Pillow's rule makes the C++ resize identical to PIL on
+every test case, and the 1024x1024 model copy identical to `common.model_image` for
+all five synthetic images, Display P3 conversion included. That mattered: a one-level
+difference in the gray image's input moved one A0 pixel by 0.056, more than three
+times the 4/255 tolerance.
+
+**`-ffp-contract=off` in the core library.** Clang fuses multiply-adds by default,
+which changes the last bit of some float results. With it off, the alpha upsampler
+matches `refine_ref.bilinear_resize` exactly, and the compose step does the same
+float32 operations in the same order as NumPy, including dividing by maxval rather
+than multiplying by its reciprocal.
+
+**tRNS transparency is alpha.** A PNG color key (tRNS on gray or RGB) becomes an alpha
+channel in C++, and `common.decode` now does the same for 8-bit images. For 16-bit
+images with tRNS only the C++ side does it, since OpenCV ignores tRNS. No test image
+depends on that case.
+
+**The sRGB check uses LittleCMS's English description.** That's
+`cmsGetProfileInfoASCII(..., "en", "US")`, the same tag Pillow reads.
+
+### Decoding
+
+**JPEG warnings are errors.** TurboJPEG keeps going after a warning such as truncated
+data and fills the rest with gray, and Pillow refuses truncated files, so warnings
+stop decoding and the exit code is 3. The progressive scan limit is 500, as the
+libjpeg-turbo docs recommend for untrusted input.
+
+**ICC split over several JPEG markers** is joined in sequence order. If a segment is
+missing, duplicated or the counts disagree, the profile is dropped with a warning
+rather than half-used.
+
+**Animated files are refused** (exit 3). For APNG that means an `acTL` chunk before
+the first IDAT; libspng would otherwise quietly decode the first frame. For WebP it's
+the animation flag in the header.
+
+**TIFF support:**
+- Supported: 8- and 16-bit unsigned samples; gray, inverted gray and RGB; strips or
+  tiles; contiguous or planar layout. JPEG-compressed YCbCr is decoded as RGB.
+- Refused (exit 3): CMYK, palette, bilevel and float.
+- An extra sample counts as alpha only when it's marked as alpha. That matches
+  Pillow, which treats an unspecified extra sample as padding.
+- Associated alpha is un-premultiplied the way Pillow does it, with truncating
+  division.
+- Multi-page files use page 1 and print a warning.
+- No EXIF is copied from TIFF (see the Phase 1 entry), but the orientation tag is
+  applied.
+
+**EXIF is kept as found, minus any `Exif\0\0` prefix.** For the output, only the two
+bytes of the orientation value are rewritten to 1, so nothing else in the block
+changes.
+
+### Model and CLI
+
+**Model lookup.**
+- `--model general` (the default) means the cache directory from the spec. The file
+  there has to match `onnx_sha256` from `tools/MODEL.lock`, which is baked in at build
+  time.
+- Hashing the 929 MB file adds about 1.8 s to every run. Phase 5's `download-model`
+  could remember that a file has already been checked.
+- `--model PATH` skips the check, as the spec says.
+- `--model lite` exits with 4 for now, since there's no lite export yet.
+
+**Session settings.** The CPU provider runs with deterministic compute on, the
+intra-op threads set from `--threads` (all cores by default), and one inter-op
+thread. Input and output names are read from the session, and the input shape is
+checked at load.
+
+**Without refinement, the CLI writes the plain result and says so.** Phase 2 has no
+guided filter, so running without `--no-refine` prints a warning and writes what
+`--no-refine` would.
+
+**CLI scope.**
+- The flags are the M6 list plus `--overwrite`. The spec's default is to skip an
+  existing output, and that needs a way to turn it off.
+- `--format`, `--depth`, `--mask-only`, `--params`, `--png-level` and batch mode come
+  later.
+- OUTPUT has to end in `.png`.
+- A missing input file is a usage error (exit 2).
+- Running out of memory exits with 3.
+- Anything unexpected exits with 1, the only code left.
+
+**The output file is opened before preprocessing and the model**, so an unwritable
+path fails at once with exit 5. It's written to `OUTPUT.partial` and renamed when
+complete, so a failed run never leaves a half-written PNG.
+
+**PNG output** stores the profile under the name "ICC Profile", as Pillow does. It
+uses libspng's default filter choice and the zlib level from params.json, and is
+written one 256-row strip at a time.
+
+**Golden data is a ctest fixture.** `tools/make_golden.py` writes it into the build
+directory on the first ctest run, and skips the work if its inputs haven't changed.
+None of it is committed. The inference tests only exist when the model file is
+present, so a checkout without the 929 MB model still builds and runs everything
+else.

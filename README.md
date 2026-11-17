@@ -4,9 +4,11 @@ A command-line tool that removes the background from photos on your own machine.
 runs BiRefNet at 1024x1024, then rebuilds the alpha and edge colors at full resolution
 with a fast guided filter and blur-fusion foreground estimation. Nothing gets uploaded.
 
-This is Phase 1, which covers the Python reference implementation, the evaluation and
-tuning scripts, and the ONNX export. The C++ side is only a build skeleton for now;
-`bgremove --version` works and that's all.
+Phase 1 built the Python reference implementation, the evaluation and tuning scripts,
+and the ONNX export. Phase 2 added the C++ pipeline on ONNX Runtime's CPU provider:
+decoding (JPEG, PNG, WebP, TIFF), the model, and PNG output. It doesn't refine yet, so
+for now the output is always what `--no-refine` will give: the model's alpha upsampled
+to full size, with the source colors.
 
 ## Setup (macOS, Apple Silicon)
 
@@ -20,8 +22,8 @@ brew install cmake ninja pkgconf jpeg-turbo libspng webp libtiff little-cms2 \
 
 A few Homebrew names differ from what you might expect. libjpeg-turbo is `jpeg-turbo`,
 and pkg-config is now `pkgconf`, though `pkg-config` still works as an alias.
-`zlib-ng-compat` is keg-only, so once Phase 2 links against it, CMake will need
-`/opt/homebrew/opt/zlib-ng-compat` on `CMAKE_PREFIX_PATH`.
+`zlib-ng-compat` is installed but nothing links it yet, because Homebrew's libspng is
+built against the system zlib.
 
 ## C++ build
 
@@ -31,15 +33,54 @@ ninja -C build
 ctest --test-dir build
 ```
 
+Most of the tests compare against data from the Python reference. The first test ctest
+runs, `golden_data`, writes that data to `build/golden/` with `tools/make_golden.py`,
+which needs the venv. The inference tests (`bgremove_model_tests`) are only built when
+the exported model is at `work/models/birefnet_general_1024.onnx`, or wherever
+`-DBGREMOVE_TEST_MODEL=...` points. They take a few minutes on CPU.
+
 The fuzz targets are off by default. Apple's clang doesn't ship libFuzzer, so build
-them with Homebrew's llvm:
+them with Homebrew's llvm. Apple's linker can't link that compiler's objects, so this
+also needs `brew install lld`:
 
 ```sh
-cmake -G Ninja -B build-fuzz -DBGREMOVE_FUZZ=ON -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++
+cmake -G Ninja -B build-fuzz -DBGREMOVE_FUZZ=ON -DBGREMOVE_BUILD_TESTS=OFF \
+      -DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang \
+      -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++
+ninja -C build-fuzz
+build-fuzz/fuzz_png -max_total_time=60 some_corpus_dir/
 ```
+
+There's one target per decoder (`fuzz_jpeg`, `fuzz_png`, `fuzz_webp`, `fuzz_tiff`) and
+one for the EXIF and JPEG marker parsing (`fuzz_exif`). The files in
+`build/golden/decode/` make a decent seed corpus.
 
 `BGREMOVE_ENABLE_CUDA` and `BGREMOVE_ENABLE_TENSORRT` exist but don't do anything yet.
 They're for Phase 4.
+
+## Running it
+
+```sh
+build/bgremove photo.jpg                       # writes photo_nobg.png next to it
+build/bgremove photo.jpg -o out.png --timings
+```
+
+The model is looked up at `~/Library/Caches/bgremove/models/birefnet_general_1024.onnx`
+(`$XDG_CACHE_HOME/bgremove/models` on Linux), and its SHA-256 has to match
+`tools/MODEL.lock`. There's no `download-model` command yet, so copy the file that
+`tools/export_onnx.py` wrote there, or skip the lookup and the hash check with
+`--model work/models/birefnet_general_1024.onnx`.
+
+Run `bgremove --help` for the flags. An existing output is left alone unless you pass
+`--overwrite`. The exit codes are the spec's:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done, or skipped because the output exists |
+| 2 | bad arguments |
+| 3 | unsupported, corrupt or oversized input |
+| 4 | model missing, wrong hash, or ONNX Runtime failed |
+| 5 | output couldn't be written |
 
 ## Python tools
 
@@ -109,7 +150,7 @@ top of `tools/metrics.py`.
 ```
 include/bgremove/    public headers
 src/                 io, infer, refine, cli
-params/params.json   refinement settings, embedded into the C++ build from Phase 2
+params/params.json   refinement settings, embedded into the C++ build
 tests/               GoogleTest
 fuzz/                libFuzzer targets
 tools/               Python reference implementation and scripts

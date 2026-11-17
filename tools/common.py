@@ -175,6 +175,9 @@ def decode(path: str | os.PathLike) -> Source:
         im = ImageOps.exif_transpose(im)
         if im.mode == "P":
             im = im.convert("RGBA" if "transparency" in im.info else "RGB")
+        elif im.mode in ("L", "RGB") and "transparency" in im.info:
+            # A tRNS color key is transparency too.
+            im = im.convert("LA" if im.mode == "L" else "RGBA")
         elif im.mode == "1":
             im = im.convert("L")
         elif im.mode not in ("L", "LA", "RGB", "RGBA"):

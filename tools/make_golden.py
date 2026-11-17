@@ -11,10 +11,14 @@ OUT_DIR/synthetic/ the make_synthetic.py images, and model_image/ with the
                    1024x1024 sRGB copy the Python reference feeds the model.
 OUT_DIR/upsample/  a random 1024x1024 float32 alpha and refine_ref's plain
                    bilinear resize of it to a few sizes.
+OUT_DIR/refine/    images with a stand-in A0 (from their true alpha, so no
+                   model is needed), and what refine_ref makes of them with
+                   two sets of params: the float alpha and the composed PNG.
 OUT_DIR/a0/        with --a0: the reference A0 for each synthetic image as
                    raw little-endian float32, from the infer_ref cache
-                   (computed on CPU if it isn't cached yet), and in nobg/
-                   the alpha refine_ref --no-refine writes for it.
+                   (computed on CPU if it isn't cached yet). nobg/ has the
+                   alpha refine_ref --no-refine writes for it, and refined/
+                   the full refined output.
 
 PNM samples are big-endian when maxval is 65535, as the format says. Does
 nothing if OUT_DIR was already written by the same version of this script.
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -33,7 +38,10 @@ import numpy as np
 from PIL import Image, ImageCms
 
 import common
+import datasets
+import make_manifest
 import refine_ref
+from make_synthetic import scene
 
 TOOLS = Path(__file__).resolve().parent
 DISPLAY_P3 = Path("/System/Library/ColorSync/Profiles/Display P3.icc")
@@ -187,6 +195,65 @@ def upsample_cases(out: Path) -> list[str]:
     return lines
 
 
+def to8(a: np.ndarray) -> np.ndarray:
+    return np.floor(a * 255 + 0.5).astype(np.uint8)
+
+
+def scene_alpha(w: int, h: int) -> np.ndarray:
+    """The true alpha of make_synthetic.scene: the ball's soft edge and the box."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    r = 0.27 * min(w, h)
+    d = np.hypot((xx - 0.42 * w) / r, (yy - 0.55 * h) / r)
+    ball = np.clip((1 - d) * r / 1.5, 0, 1)
+    box = (xx >= 0.65 * w) & (xx < 0.85 * w) & (yy >= 0.30 * h) & (yy < 0.80 * h)
+    return np.maximum(ball, box)
+
+
+def refine_cases(out: Path) -> list[str]:
+    """Returns cases.txt lines: case source params output_bits (0 = source depth)."""
+    out.mkdir(parents=True, exist_ok=True)
+    sources = []  # (case name, file, true alpha)
+    for s in make_manifest.make_fake(out / "fake", 3):
+        sources.append((s.image.stem, s.image, datasets.load_alpha_gt(s.alpha)))
+    w, h = 1300, 900  # big enough for several 256-row strips
+    img, gt = scene(w, h, seed=21), scene_alpha(w, h)
+    yy, xx = np.mgrid[0:h, 0:w]
+    vignette = np.clip((1.25 - np.hypot((xx - w / 2) / (w / 2), (yy - h / 2) / (h / 2))) / 0.2, 0, 1)
+    variants = {
+        "big_rgb8": to8(img),
+        "big_rgb16": np.floor(img * 65535 + 0.5).astype(np.uint16),
+        "big_gray": to8(img @ [0.299, 0.587, 0.114]),
+        "big_rgba": np.dstack([to8(img), to8(vignette)]),
+    }
+    for name, a in variants.items():
+        common.write_png(out / f"{name}.png", a)
+        sources.append((name, out / f"{name}.png", gt))
+
+    base = common.load_params()
+    psets = {"default": base,
+             "alt": dict(base, subsample_factor=2, radius_1024=4, eps=1e-3, tau0=0.01, tau1=0.02,
+                         blur_sizes_scaled=True)}
+    for name, p in psets.items():
+        (out / f"{name}.json").write_text(json.dumps(p, indent=2) + "\n")
+
+    a0s, files = {}, {}
+    for case, file, gt in sources:
+        a0s[case], files[case] = datasets.fake_a0(gt), file
+        a0s[case].astype("<f4").tofile(out / f"{case}.a0.f32")
+    # Every case with both param sets, plus 8 -> 16 and 16 -> 8 bit output.
+    jobs = [(case, pset, 0) for case in a0s for pset in psets]
+    jobs += [("big_rgb8", "default", 16), ("big_rgb16", "default", 8)]
+    lines = []
+    for case, pset, bits in jobs:
+        src = common.decode(files[case])
+        alpha, F, aq = refine_ref.refine(src, a0s[case], psets[pset], out_bits=bits or None)
+        tag = f"{case}_{pset}" + (f"_d{bits}" if bits else "")
+        alpha.astype("<f4").tofile(out / f"{tag}.alpha.f32")
+        common.write_png(out / f"{tag}.png", refine_ref.compose(src, F, aq, bits or None))
+        lines.append(f"{case} {files[case].relative_to(out)} {pset} {bits}")
+    return lines
+
+
 def synthetic_cases(out: Path, with_a0: bool) -> None:
     syn = out / "synthetic"
     subprocess.run([sys.executable, str(TOOLS / "make_synthetic.py"), str(syn)], check=True, capture_output=True)
@@ -195,8 +262,8 @@ def synthetic_cases(out: Path, with_a0: bool) -> None:
         write_pnm(out / "model_image" / f"{p.stem}.ppm", np.asarray(common.model_image(common.decode(p))))
     if not with_a0:
         return
-    (out / "a0").mkdir(exist_ok=True)
-    (out / "nobg").mkdir(exist_ok=True)
+    for d in ("a0", "nobg", "refined"):
+        (out / d).mkdir(exist_ok=True)
     params = common.load_params()
     model = None
     for p in sorted(syn.iterdir()):
@@ -210,11 +277,14 @@ def synthetic_cases(out: Path, with_a0: bool) -> None:
         src = common.decode(p)
         _, _, aq = refine_ref.refine(src, a0, params, no_refine=True)
         write_pnm(out / "nobg" / f"{p.stem}.alpha.pgm", aq)
+        _, F, aq = refine_ref.refine(src, a0, params)
+        common.write_png(out / "refined" / f"{p.stem}.png", refine_ref.compose(src, F, aq))
 
 
 def stamp(with_a0: bool) -> str:
     h = hashlib.sha256()
-    for f in ("make_golden.py", "common.py", "refine_ref.py", "make_synthetic.py", "MODEL.lock"):
+    for f in ("make_golden.py", "common.py", "refine_ref.py", "make_synthetic.py", "make_manifest.py", "datasets.py",
+              "MODEL.lock"):
         h.update((TOOLS / f).read_bytes())
     h.update(b"a0" if with_a0 else b"")
     return h.hexdigest()
@@ -236,6 +306,8 @@ def main() -> int:
     (args.out / "resize" / "cases.txt").write_text("\n".join(resize_cases(args.out / "resize")) + "\n")
     (args.out / "upsample" / "cases.txt").parent.mkdir()
     (args.out / "upsample" / "cases.txt").write_text("\n".join(upsample_cases(args.out / "upsample")) + "\n")
+    (args.out / "refine").mkdir()
+    (args.out / "refine" / "cases.txt").write_text("\n".join(refine_cases(args.out / "refine")) + "\n")
     synthetic_cases(args.out, args.a0)
     marker.write_text(stamp(args.a0))
     print(f"wrote {args.out}")

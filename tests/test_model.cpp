@@ -105,11 +105,44 @@ TEST(Model, CliOutputMatchesPythonNoRefine) {
   fs::remove_all(dir);
 }
 
+// The refined CLI output against refine_ref on the Python A0, held to the
+// Phase 3 bound: alpha within 1/255 mean. Colors get the same bound.
+TEST(Model, CliRefinedOutputMatchesPython) {
+  const fs::path dir = fs::temp_directory_path() / ("bgremove_refined_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  for (const char* name : kImages) {
+    SCOPED_TRACE(name);
+    const std::string in = golden::path(std::string("synthetic/") + name);
+    const std::string out = (dir / (stem(name) + ".png")).string();
+    ASSERT_EQ(run_cli("'" + in + "' -o '" + out + "' --model '" + BGREMOVE_TEST_MODEL + "'"), 0);
+    const Image got = decode_file(out, DecodeOptions());
+    const Image want = decode_file(golden::path("refined/" + stem(name) + ".png"), DecodeOptions());
+    ASSERT_EQ(got.pixels.size(), want.pixels.size());
+    const size_t n = size_t(want.width) * want.height;
+    const double M = want.maxval();
+    double alpha_sum = 0, color_sum = 0;
+    int alpha_worst = 0;
+    for (size_t p = 0; p < n; ++p) {
+      for (int c = 0; c <= want.channels; ++c) {
+        const size_t i = p * want.samples() + c;
+        const int d = std::abs(golden::sample(got, i) - golden::sample(want, i));
+        if (c == want.channels) alpha_sum += d, alpha_worst = std::max(alpha_worst, d);
+        else color_sum += d;
+      }
+    }
+    std::printf("  %s: alpha mean diff %.4f, max %d; color mean diff %.4f (of %d)\n", name, alpha_sum / n,
+                alpha_worst, color_sum / (n * want.channels), int(M));
+    EXPECT_LE(alpha_sum / n / M, 1 / 255.0);
+    EXPECT_LE(color_sum / (n * want.channels) / M, 1 / 255.0);
+  }
+  fs::remove_all(dir);
+}
+
 TEST(Model, SameInputGivesTheSameBytes) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_det_" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const std::string in = golden::path("synthetic/03_png_rgba.png");
-  const std::string model = std::string(" --no-refine --model '") + BGREMOVE_TEST_MODEL + "'";
+  const std::string model = std::string(" --model '") + BGREMOVE_TEST_MODEL + "'";
   ASSERT_EQ(run_cli("'" + in + "' -o '" + (dir / "a.png").string() + "'" + model), 0);
   ASSERT_EQ(run_cli("'" + in + "' -o '" + (dir / "b.png").string() + "'" + model), 0);
   EXPECT_EQ(golden::read_bytes((dir / "a.png").string()), golden::read_bytes((dir / "b.png").string()));

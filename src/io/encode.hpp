@@ -1,42 +1,40 @@
 #pragma once
 
 #include <cstdint>
-#include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
-struct spng_ctx;
+#include "bgremove/pipeline.hpp"
 
 namespace bgremove {
 
-// Writes a PNG one row at a time, so the full output never has to sit in
-// memory. Rows are interleaved samples (gray+alpha or RGBA), 16-bit ones
-// host-endian. The file goes to `path`.partial and is renamed into place by
-// finish(); if finish() is never reached the partial file is removed.
-class PngWriter {
- public:
-  PngWriter(const std::string& path, int width, int height, int samples, int bits,
-            const std::vector<uint8_t>& icc, const std::vector<uint8_t>& exif, int zlib_level,
-            void (*warn)(const std::string&));
-  ~PngWriter();
-  PngWriter(const PngWriter&) = delete;
-  PngWriter& operator=(const PngWriter&) = delete;
-
-  void write_row(const void* row);
-  void finish();
-
- private:
-  void open(int width, int height, int samples, int bits, const std::vector<uint8_t>& icc,
-            const std::vector<uint8_t>& exif, int zlib_level, void (*warn)(const std::string&));
-  void cleanup();
-  [[noreturn]] void fail(const std::string& what, int spng_error = 0);
-
-  std::string path_, partial_;
-  size_t row_bytes_;
-  int rows_left_;
-  FILE* file_ = nullptr;
-  spng_ctx* ctx_ = nullptr;
-  bool done_ = false;
+struct OutputSpec {
+  std::string path;
+  OutputFormat format = OutputFormat::Png;
+  int width = 0;
+  int height = 0;
+  int samples = 4;  // 1 (gray), 2 (gray + alpha), 3 (RGB) or 4 (RGBA)
+  int bits = 8;     // 16 for PNG and TIFF only
+  std::vector<uint8_t> icc;
+  std::vector<uint8_t> exif;  // written as is; TIFF output leaves it out
+  int level = 2;    // zlib level for PNG and TIFF, lossless preset (0-9) for WebP
 };
+
+// Takes the output a row at a time: interleaved samples, 16-bit ones
+// host-endian. The file is written to `path`.partial and only renamed into
+// place by finish(); a writer destroyed before that removes the partial file.
+// PNG and TIFF stream to disk. WebP has no streaming encoder, so it keeps the
+// image until finish(); it's 8-bit only, and gray input is written as RGB.
+class ImageWriter {
+ public:
+  virtual ~ImageWriter() = default;
+  virtual void write_row(const void* row) = 0;
+  virtual void finish() = 0;
+};
+
+// Throws Error(Output) if the file can't be created or the format can't hold
+// the image.
+std::unique_ptr<ImageWriter> open_writer(const OutputSpec& spec, void (*warn)(const std::string&));
 
 }  // namespace bgremove

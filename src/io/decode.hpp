@@ -8,7 +8,7 @@
 
 namespace bgremove {
 
-enum class Format { Jpeg, Png, Webp, Tiff };
+enum class InputFormat { Jpeg, Png, Webp, Tiff };
 
 struct DecodeOptions {
   double max_megapixels = 64;
@@ -18,7 +18,7 @@ struct DecodeOptions {
 
 // Identifies the container from its first bytes. Throws Error(BadInput)
 // naming the format when it's one we recognize but don't support.
-Format sniff_format(const uint8_t* data, size_t size);
+InputFormat sniff_format(const uint8_t* data, size_t size);
 
 // Decodes at full resolution and applies the EXIF orientation. Throws
 // Error(BadInput) for unsupported, corrupt or oversized images; the size

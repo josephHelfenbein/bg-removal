@@ -5,7 +5,13 @@ Metrics are taken at full resolution on the alpha that would be written.
 fgMSE is only reported when the manifest has foregrounds; it scores the
 estimated foreground colors, not the composite. Only cached A0 is used.
 
+With --predictions DIR it scores files that were already written instead
+(<stem>_nobg.png, .webp or .tif for each image, from refine_ref.py or the C++
+bgremove). fgMSE then uses the written colors, with the source color standing
+in wherever alpha is 0, which is what the in-memory path scores too.
+
     eval.py MANIFEST [--with-baseline] [--no-refine] [--csv OUT] [--jobs N]
+    eval.py MANIFEST --predictions DIR
 """
 from __future__ import annotations
 
@@ -34,6 +40,29 @@ def evaluate(sample: datasets.Sample, params: dict, no_refine: bool, method: str
     return {"image": str(sample.image), **metrics.all_metrics(pred, gt, F, F_gt, with_conn)}
 
 
+def prediction_file(pred_dir: Path, image: Path) -> Path:
+    for ext in (".png", ".webp", ".tif"):
+        p = pred_dir / f"{image.stem}_nobg{ext}"
+        if p.exists():
+            return p
+    raise FileNotFoundError(f"no output for {image} in {pred_dir}")
+
+
+def evaluate_prediction(sample: datasets.Sample, pred_dir: Path, with_conn: bool) -> dict:
+    src = common.decode(sample.image)
+    gt = datasets.load_alpha_gt(sample.alpha)
+    out = common.decode(prediction_file(pred_dir, sample.image))
+    if out.alpha is None or out.pixels.shape[:2] != gt.shape:
+        raise ValueError(f"{sample.image}: the output has no alpha or the wrong size")
+    pred = out.alpha.astype(np.float64) / out.maxval
+    color = out.pixels.astype(np.float32) / np.float32(out.maxval)
+    if color.shape[2] == 1:
+        color = np.repeat(color, 3, axis=2)
+    F = np.where((out.alpha == 0)[..., None], refine_ref.guide_image(src), color)
+    F_gt = datasets.load_fg_gt(sample.fg) if sample.fg else None
+    return {"image": str(sample.image), **metrics.all_metrics(pred, gt, F, F_gt, with_conn)}
+
+
 def mean_metrics(rows: list[dict]) -> dict[str, float]:
     return {k: float(np.mean([r[k] for r in rows])) for k in METRICS if k in rows[0]}
 
@@ -59,20 +88,26 @@ def main() -> int:
     ap.add_argument("--csv", type=Path, help="write per-image metrics (raw values)")
     ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--fake-a0", action="store_true", help="use a fake A0 where none is cached")
+    ap.add_argument("--predictions", type=Path, help="score the outputs in this directory")
     args = ap.parse_args()
 
     samples = datasets.read_manifest(args.manifest)
     params = common.load_params(args.params)
-    runs = {"refined": False, "no-refine": True}
-    if args.no_refine:
-        del runs["refined"]
-    elif not args.with_baseline:
-        del runs["no-refine"]
+    if args.predictions:
+        runs = {str(args.predictions): partial(evaluate_prediction, pred_dir=args.predictions,
+                                               with_conn=not args.no_conn)}
+    else:
+        settings = {"refined": False, "no-refine": True}
+        if args.no_refine:
+            del settings["refined"]
+        elif not args.with_baseline:
+            del settings["no-refine"]
+        runs = {name: partial(evaluate, params=params, no_refine=no_refine, method=args.foreground,
+                              with_conn=not args.no_conn, fake_a0=args.fake_a0)
+                for name, no_refine in settings.items()}
 
     results, rows = {}, []
-    for name, no_refine in runs.items():
-        fn = partial(evaluate, params=params, no_refine=no_refine, method=args.foreground,
-                     with_conn=not args.no_conn, fake_a0=args.fake_a0)
+    for name, fn in runs.items():
         per_image = datasets.parallel_map(fn, samples, args.jobs)
         results[name] = mean_metrics(per_image)
         rows += [{"setting": name, **r} for r in per_image]

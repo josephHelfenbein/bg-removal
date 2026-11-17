@@ -267,7 +267,7 @@ checked at load.
 
 **Without refinement, the CLI writes the plain result and says so.** Phase 2 has no
 guided filter, so running without `--no-refine` prints a warning and writes what
-`--no-refine` would.
+`--no-refine` would. (Gone in Phase 3, which has the guided filter.)
 
 **CLI scope.**
 - The flags are the M6 list plus `--overwrite`. The spec's default is to skip an
@@ -292,3 +292,92 @@ directory on the first ctest run, and skips the work if its inputs haven't chang
 None of it is committed. The inference tests only exist when the model file is
 present, so a checkout without the 929 MB model still builds and runs everything
 else.
+
+## 2026-11-17, Phase 3
+
+### Refinement
+
+**Only blur fusion is ported.** The spec ports just the foreground method that wins on
+the tuning slice. Tuning hasn't run, so `params.json` still says `blur_fusion`. A
+params file that asks for `multilevel` is refused with exit 2 before anything is
+decoded. If tuning picks multi-level later, it gets ported then.
+
+**The guided filter follows `refine_ref` operation for operation**, with float64 for
+the box sums, covariances and the 3x3 solve, and float32 for everything else, as in
+the Python version. The box filters use running sums where NumPy uses cumulative
+sums, so the last bits differ. On the golden cases the float alpha differs from
+Python's by at most 4.8e-7 (mean around 1e-12), and the written alpha by at most one
+level.
+
+**Blur fusion uses the same crops as the Python reference**: each 256-row strip that
+has edge pixels, plus `max(box sizes)` rows above and below, blurred as one piece.
+The box blur reimplements what `cv2.blur` does: the anchor at k/2, so even boxes reach
+one pixel further up and left; BORDER_REFLECT_101, repeated when the box is wider than
+the image; float64 sums. A naive version checks it, including for boxes larger than
+the image.
+
+**Memory.**
+- The guide is never held as a whole float RGB image. The filter reads it straight
+  from the source pixels, and blur fusion builds it one strip crop at a time.
+- The full-size float alpha is kept, which the spec allows (200 MB at 50 MP), because
+  blur fusion needs rows above and below each strip.
+- The guided filter's float64 planes are at the subsampled size.
+- The ONNX Runtime session is destroyed before refinement starts, so its memory isn't
+  added on top.
+
+### Output
+
+**TIFF output** uses Deflate with the horizontal predictor. Alpha is stored as an
+unassociated extra sample, and the ICC profile is embedded. EXIF isn't written (it
+would need an EXIF sub-IFD) and a warning says so. Files over 3.5 GB of raw pixels
+switch to BigTIFF.
+
+**WebP output** is lossless with `exact` on, so transparent pixels keep the RGB of 0
+the compose rules give them. libwebp has no streaming encoder, so the whole RGBA image
+is held until the end (200 MB at 50 MP). Gray becomes RGB, 16-bit isn't possible, and
+over 16383 pixels on a side the run fails with exit 5. ICC and EXIF go in the ICCP and
+EXIF chunks.
+
+**One compression setting for all three formats.** `png_level` in params.json (or
+`--png-level`) is the zlib level for PNG and TIFF and the lossless preset (0-9) for
+WebP. The spec only names the PNG level, and a second and third knob didn't seem
+worth it.
+
+**`--mask-only`** writes the quantized alpha as a one-channel image in PNG and TIFF.
+WebP has no gray mode, so it gets the mask in all three RGB channels and no alpha. It
+skips the foreground step, since no colors are written.
+
+**The output format comes from `--format`, else from OUTPUT's extension, else PNG.**
+If both are given and disagree, that's exit 2. `--depth` defaults to the input's
+depth, except WebP, which is always 8. `--depth 16` with WebP is exit 2, as the spec
+says.
+
+**CLI additions:** `--format`, `--depth`, `--mask-only`, `--params` (merged on top of
+the built-in settings) and `--png-level`. `--device` waits for Phase 4 and batch mode
+for Phase 5. The `--timings` JSON gained `alpha_ms` and `foreground_ms`.
+
+### Checks
+
+**The metric check runs on the fake manifest**, because no datasets are here yet.
+`tools/parity_cpp.py` runs `refine_ref` (on the cached PyTorch A0) and the C++ CLI (on
+its own ONNX Runtime A0) over a manifest and compares the mean metrics. On six fake
+composites they differ by about 1e-6 relative, far inside 1%. It should be rerun on
+the D646 test split once that exists.
+
+**`eval.py --predictions DIR`** scores files that are already written. fgMSE there
+uses the written colors, and the source color where alpha is 0, which is what the
+in-memory path scores. That way both implementations are measured the same way.
+
+**Peak memory is ONNX Runtime's, not the refinement's.** With the session freed before
+refinement, peak RSS was 4.0 GB at 1 MP and 4.0 GB at 50 MP (4.4 GB writing 16-bit
+TIFF). That's under the 8 GB target with plenty to spare. Refinement at 50 MP took
+0.15 s for alpha and 1.1 to 1.8 s for foreground colors on 10 cores. The 12 MP total
+was 10 s on CPU, of which 8 s was inference.
+
+**The scale test renders small and upscales.** `tools/scale_test.py` makes its 1, 12
+and 50 MP inputs by rendering the synthetic scene at a quarter of the size and
+resizing it, since building a 50 MP float scene in NumPy takes several GB of
+temporaries.
+
+**The decoder's `Format` enum is now `InputFormat`**, so it doesn't clash with
+`OutputFormat` in the public header.

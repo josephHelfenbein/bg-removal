@@ -91,7 +91,7 @@ TEST(Decode, RefusesOversizedImagesFromTheHeader) {
 
 TEST(Decode, SniffsByContentNotName) {
   const auto png = golden::read_bytes(golden::path("decode/png_rgb8.png"));
-  EXPECT_EQ(sniff_format(png.data(), png.size()), Format::Png);
+  EXPECT_EQ(sniff_format(png.data(), png.size()), InputFormat::Png);
   const auto jpeg = golden::read_bytes(golden::path("decode/jpeg_444.jpg"));
-  EXPECT_EQ(sniff_format(jpeg.data(), jpeg.size()), Format::Jpeg);
+  EXPECT_EQ(sniff_format(jpeg.data(), jpeg.size()), InputFormat::Jpeg);
 }

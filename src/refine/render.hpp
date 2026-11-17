@@ -1,0 +1,44 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+#include "bgremove/image.hpp"
+#include "bgremove/params.hpp"
+
+namespace bgremove {
+
+// The full-size alpha: the fast guided filter on the model's 1024x1024
+// output (or plain bilinear upsampling with no_refine), then the source's own
+// alpha and snapping. width * height floats in [0, 1].
+std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool no_refine,
+                                 int threads);
+
+// Throws Error(BadArgs) if params ask for a foreground method this build
+// doesn't have. Only blur fusion was ported.
+void check_foreground_method(const Params& params);
+
+// The two blur fusion box sizes, scaled by long side / 1024 if params ask for it.
+void blur_sizes(const Params& params, int long_side, int* k1, int* k2);
+
+struct RenderOptions {
+  int bits = 8;
+  bool mask_only = false;
+  bool no_refine = false;
+  int threads = 0;
+};
+
+struct RenderTimings {
+  double alpha_ms = 0;
+  double foreground_ms = 0;
+};
+
+// Refines, estimates foreground colors and composes the output, calling
+// emit() with each finished row from top to bottom. Work happens in 256-row
+// strips; foreground colors are only computed for strips that have pixels
+// strictly between transparent and opaque.
+void render(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
+            const std::function<void(const uint8_t* row)>& emit, RenderTimings* timings = nullptr);
+
+}  // namespace bgremove

@@ -6,9 +6,9 @@ with a fast guided filter and blur-fusion foreground estimation. Nothing gets up
 
 Phase 1 built the Python reference implementation, the evaluation and tuning scripts,
 and the ONNX export. Phase 2 added the C++ pipeline on ONNX Runtime's CPU provider:
-decoding (JPEG, PNG, WebP, TIFF), the model, and PNG output. It doesn't refine yet, so
-for now the output is always what `--no-refine` will give: the model's alpha upsampled
-to full size, with the source colors.
+decoding (JPEG, PNG, WebP, TIFF), the model, and PNG output. Phase 3 added the
+refinement in C++ (the fast guided filter and blur-fusion foreground colors), 16-bit
+output, WebP and TIFF output, and `--mask-only`.
 
 ## Setup (macOS, Apple Silicon)
 
@@ -62,8 +62,15 @@ They're for Phase 4.
 
 ```sh
 build/bgremove photo.jpg                       # writes photo_nobg.png next to it
-build/bgremove photo.jpg -o out.png --timings
+build/bgremove photo.jpg -o out.webp           # the format follows the extension
+build/bgremove scan.tif --format tiff --depth 16
+build/bgremove photo.jpg --mask-only -o mask.png
+build/bgremove photo.jpg --no-refine --timings
 ```
+
+WebP output is 8-bit only and turns gray images into RGB. PNG and TIFF keep gray as
+gray+alpha. `--params FILE` takes a params.json-style file; any keys it leaves out keep
+their built-in values.
 
 The model is looked up at `~/Library/Caches/bgremove/models/birefnet_general_1024.onnx`
 (`$XDG_CACHE_HOME/bgremove/models` on Linux), and its SHA-256 has to match
@@ -102,6 +109,19 @@ python tools/export_onnx.py                     # work/models/birefnet_general_1
 by the SHA-256 of each input file, so the later steps never run the model again. It
 uses MPS when available; on the test images MPS agrees with CPU to about 1e-5.
 `refine_ref.py` takes `--no-refine`, `--foreground multilevel` and `--depth 16`.
+
+Two scripts check the C++ build against the Python reference:
+
+```sh
+python tools/parity_cpp.py MANIFEST --exe build/bgremove --model work/models/birefnet_general_1024.onnx
+python tools/scale_test.py --exe build/bgremove --model work/models/birefnet_general_1024.onnx
+```
+
+`parity_cpp.py` runs both implementations over a manifest and fails if any mean metric
+differs by more than 1%. `scale_test.py` times 1, 12 and 50 MP images, checks that the
+output size matches the input, and checks that peak memory stays under 8 GB.
+`eval.py --predictions DIR` scores outputs that were already written, from either
+implementation.
 
 ### Datasets
 

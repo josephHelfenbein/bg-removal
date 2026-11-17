@@ -50,6 +50,16 @@ TEST_F(Cli, BadArgumentsExitWith2) {
   EXPECT_EQ(run(shell_quote(input_) + " --threads 0"), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --max-megapixels -1"), 2);
   EXPECT_EQ(run(shell_quote(input_) + " -o " + out("x.jpg")), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --format gif"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --format webp -o " + out("x.png")), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " -o " + out("x.webp") + " --depth 16"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --depth 12"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --png-level 10"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("missing.json")), 2);
+  std::ofstream(dir_ / "bad.json") << R"({"eps": -1})";
+  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("bad.json") + " -o " + out("p.png")), 2);
+  std::ofstream(dir_ / "ml.json") << R"({"foreground": "multilevel"})";
+  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("ml.json") + " -o " + out("q.png")), 2);
   EXPECT_EQ(run(shell_quote((dir_ / "missing.png").string())), 2);
   EXPECT_EQ(run(shell_quote(dir_.string())), 2);  // batch mode isn't there yet
 }

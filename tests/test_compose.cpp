@@ -1,15 +1,8 @@
-// Output rules: opaque pixels copy the source exactly, transparent ones are
-// zero, and the PNG keeps the ICC profile and gets EXIF orientation 1.
+// Output rules: opaque pixels copy the source exactly (converted to the output
+// depth), transparent ones are zero, the band gets the foreground estimate.
 #include <gtest/gtest.h>
 
-#include <cstdio>
-#include <filesystem>
-
-#include "bgremove/error.hpp"
 #include "golden.hpp"
-#include "io/decode.hpp"
-#include "io/encode.hpp"
-#include "io/metadata.hpp"
 #include "refine/compose.hpp"
 
 using namespace bgremove;
@@ -31,47 +24,54 @@ Image random_image(int w, int h, int channels, bool alpha, int bits, uint32_t se
   return img;
 }
 
-// Composes every row with a constant alpha.
-Image compose_all(const Image& src, float alpha) {
+// Composes the whole image with a constant alpha and optional constant F.
+Image compose_all(const Image& src, float alpha, int bits, const float* F = nullptr, bool mask_only = false) {
   Image out;
   out.width = src.width;
   out.height = src.height;
-  out.channels = src.channels;
-  out.has_alpha = true;
-  out.bits = src.bits;
+  out.channels = mask_only ? 1 : src.channels;
+  out.has_alpha = !mask_only;
+  out.bits = bits;
   out.allocate();
-  const std::vector<float> a(size_t(src.width) * src.height, alpha);
-  compose_rows(src, a.data(), 0, src.height, Snap(), out.pixels.data());
+  const size_t n = size_t(src.width) * src.height;
+  const std::vector<float> a(n, alpha);
+  std::vector<float> f;
+  if (F) {
+    for (size_t i = 0; i < n; ++i) f.insert(f.end(), F, F + 3);
+  }
+  compose_rows(src, a.data(), F ? f.data() : nullptr, 0, src.height, ComposeOptions{bits, mask_only},
+               out.pixels.data());
   return out;
-}
-
-std::string write(const Image& img, const std::string& name, const std::vector<uint8_t>& icc = {},
-                  const std::vector<uint8_t>& exif = {}) {
-  const std::string path = (std::filesystem::temp_directory_path() / name).string();
-  PngWriter png(path, img.width, img.height, img.samples(), img.bits, icc, exif, 2, nullptr);
-  for (int y = 0; y < img.height; ++y) png.write_row(img.row<uint8_t>(y));
-  png.finish();
-  return path;
 }
 
 }  // namespace
 
-TEST(Compose, OpaquePixelsAreTheSourceAt8And16Bits) {
+TEST(Compose, OpaquePixelsAreTheSource) {
   for (int bits : {8, 16}) {
     for (int channels : {1, 3}) {
-      SCOPED_TRACE(std::to_string(bits) + " bits, " + std::to_string(channels) + " channels");
       const Image src = random_image(41, 17, channels, false, bits, uint32_t(bits * 10 + channels));
-      const Image out = compose_all(src, 1.0f);
-      EXPECT_EQ(golden::channels(out, 0, channels).pixels, src.pixels);
+      const float F[3] = {0.5f, 0.5f, 0.5f};
+      const Image out = compose_all(src, 1.0f, bits, F);
+      EXPECT_EQ(golden::channels(out, 0, channels).pixels, src.pixels) << bits << " bits, " << channels << " ch";
       for (size_t p = 0; p < size_t(out.width) * out.height; ++p) {
         ASSERT_EQ(golden::sample(out, p * out.samples() + channels), src.maxval());
       }
-      // And after a trip through the PNG encoder and decoder.
-      const std::string path = write(out, "bgremove_opaque.png");
-      const Image back = decode_file(path, DecodeOptions());
-      EXPECT_EQ(back.bits, bits);
-      EXPECT_EQ(back.pixels, out.pixels);
-      std::remove(path.c_str());
+    }
+  }
+}
+
+TEST(Compose, DepthConversionOfOpaquePixels) {
+  const Image src8 = random_image(9, 5, 3, false, 8, 1);
+  const Image up = compose_all(src8, 1.0f, 16);
+  for (size_t p = 0; p < 45; ++p) {
+    for (int c = 0; c < 3; ++c) ASSERT_EQ(golden::sample(up, p * 4 + c), src8.pixels[p * 3 + c] * 257);
+  }
+  const Image src16 = random_image(9, 5, 3, false, 16, 2);
+  const Image down = compose_all(src16, 1.0f, 8);
+  for (size_t p = 0; p < 45; ++p) {
+    for (int c = 0; c < 3; ++c) {
+      const int v = golden::sample(src16, p * 3 + c);
+      ASSERT_EQ(down.pixels[p * 4 + c], (v * 2 + 257) / 514);  // round(v / 257)
     }
   }
 }
@@ -79,68 +79,43 @@ TEST(Compose, OpaquePixelsAreTheSourceAt8And16Bits) {
 TEST(Compose, TransparentPixelsAreZero) {
   for (int bits : {8, 16}) {
     const Image src = random_image(13, 7, 3, true, bits, 5);
-    const Image out = compose_all(src, 0.0f);
+    const float F[3] = {0.2f, 0.4f, 0.6f};
+    const Image out = compose_all(src, 0.0f, bits, F);
     for (uint8_t b : out.pixels) ASSERT_EQ(b, 0);
   }
 }
 
-TEST(Compose, SourceAlphaIsMultipliedIn) {
-  Image src = random_image(2, 1, 3, true, 8, 1);
-  src.pixels[3] = 255;  // first pixel opaque
-  src.pixels[7] = 51;   // second pixel at 20%
-  const Image out = compose_all(src, 1.0f);
-  EXPECT_EQ(out.pixels[3], 255);
-  EXPECT_EQ(out.pixels[7], 51);
-  EXPECT_EQ(out.pixels[4], src.pixels[4]);  // partially transparent pixels keep source color
+TEST(Compose, BandPixelsUseTheForeground) {
+  const Image src = random_image(4, 2, 3, false, 8, 3);
+  const float F[3] = {0.2f, 1.5f, -0.1f};  // clamped to [0, 1]
+  const Image out = compose_all(src, 0.5f, 8, F);
+  EXPECT_EQ(out.pixels[0], 51);
+  EXPECT_EQ(out.pixels[1], 255);
+  EXPECT_EQ(out.pixels[2], 0);
+  EXPECT_EQ(out.pixels[3], 128);
+  // Without F (--no-refine) the band keeps the source color.
+  const Image plain = compose_all(src, 0.5f, 8);
+  EXPECT_EQ(plain.pixels[0], src.pixels[0]);
 }
 
-TEST(Compose, SnapThresholds) {
-  Image src = random_image(3, 1, 1, false, 8, 2);
-  const float a[3] = {0.01f, 0.5f, 0.99f};
-  std::vector<uint8_t> out(6);
-  Snap snap;
-  snap.tau0 = snap.tau1 = 0.02;
-  compose_rows(src, a, 0, 1, snap, out.data());
-  EXPECT_EQ(out[1], 0);
-  EXPECT_EQ(out[3], 128);
-  EXPECT_EQ(out[5], 255);
+TEST(Compose, MaskOnlyWritesJustAlpha) {
+  const Image src = random_image(6, 3, 3, false, 16, 4);
+  const Image out = compose_all(src, 0.25f, 16, nullptr, true);
+  ASSERT_EQ(out.pixels.size(), size_t(6 * 3 * 2));
+  for (size_t p = 0; p < 18; ++p) ASSERT_EQ(golden::sample(out, p), 16384);  // floor(0.25 * 65535 + 0.5)
 }
 
-TEST(Encode, KeepsTheDisplayP3Profile) {
-  const Image src = decode_file(golden::path("synthetic/02_png16_p3.png"), DecodeOptions());
-  ASSERT_FALSE(src.icc.empty());
-  const Image out = compose_all(src, 0.7f);
-  const std::string path = write(out, "bgremove_p3.png", src.icc);
-  const Image back = decode_file(path, DecodeOptions());
-  EXPECT_EQ(back.icc, src.icc);
-  EXPECT_EQ(back.bits, 16);
-  EXPECT_TRUE(back.has_alpha);
-  std::remove(path.c_str());
-}
-
-TEST(Encode, WritesExifWithOrientationOne) {
-  const Image src = decode_file(golden::path("decode/jpeg_orient6.jpg"), DecodeOptions());
-  ASSERT_EQ(exif_orientation(src.exif), 6);
-  const Image out = compose_all(src, 1.0f);
-  const std::string path = write(out, "bgremove_exif.png", {}, exif_with_orientation(src.exif, 1));
-  const Image back = decode_file(path, DecodeOptions());
-  EXPECT_EQ(exif_orientation(back.exif), 1);
-  EXPECT_EQ(back.exif.size(), src.exif.size());
-  // Decoding again must not rotate a second time.
-  EXPECT_EQ(back.width, src.width);
-  EXPECT_EQ(back.pixels, out.pixels);
-  std::remove(path.c_str());
-}
-
-TEST(Encode, LeavesNothingBehindOnFailure) {
-  const std::string dir = (std::filesystem::temp_directory_path() / "bgremove_no_such_dir").string();
-  EXPECT_THROW(PngWriter(dir + "/x.png", 4, 4, 2, 8, {}, {}, 2, nullptr), Error);
-  const std::string path = (std::filesystem::temp_directory_path() / "bgremove_partial.png").string();
-  {
-    PngWriter png(path, 4, 4, 2, 8, {}, {}, 2, nullptr);
-    const uint8_t row[8] = {};
-    png.write_row(row);
-  }  // destroyed before finish()
-  EXPECT_FALSE(std::filesystem::exists(path));
-  EXPECT_FALSE(std::filesystem::exists(path + ".partial"));
+TEST(FinalizeAlpha, MultipliesSourceAlphaAndSnaps) {
+  Image src = random_image(3, 1, 3, true, 8, 6);
+  src.pixels[3] = 255, src.pixels[7] = 255, src.pixels[11] = 128;
+  float a[3] = {0.001f, 0.5f, 0.999f};
+  finalize_alpha(src, a, 0, 1, Snap{4 / 255.0, 4 / 255.0});
+  EXPECT_EQ(a[0], 0.0f);
+  EXPECT_FLOAT_EQ(a[1], 0.5f);
+  EXPECT_FLOAT_EQ(a[2], 0.999f * (128.0f / 255.0f));
+  float b[3] = {-0.5f, 0.5f, 1.5f};
+  const Image plain = random_image(3, 1, 3, false, 8, 7);
+  finalize_alpha(plain, b, 0, 1, Snap{});
+  EXPECT_EQ(b[0], 0.0f);
+  EXPECT_EQ(b[2], 1.0f);
 }

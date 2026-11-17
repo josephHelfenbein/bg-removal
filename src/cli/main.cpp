@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <exception>
+#include <fstream>
 #include <new>
+#include <sstream>
 
 #include "bgremove/error.hpp"
 #include "bgremove/params.hpp"
@@ -9,6 +11,23 @@
 #include "cli/args.hpp"
 
 using namespace bgremove;
+
+namespace {
+
+Params load_params(const cli::Args& args) {
+  Params params = default_params();
+  if (!args.params_file.empty()) {
+    std::ifstream in(args.params_file);
+    if (!in) throw Error(ErrorKind::BadArgs, "can't read " + args.params_file);
+    std::stringstream text;
+    text << in.rdbuf();
+    params = parse_params(text.str(), params);
+  }
+  if (args.png_level >= 0) params.png_level = args.png_level;
+  return params;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   try {
@@ -22,7 +41,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     Timings timings;
-    if (!process_file(args.options, default_params(), &timings)) {
+    if (!process_file(args.options, load_params(args), &timings)) {
       std::fprintf(stderr, "bgremove: %s exists, skipping (use --overwrite to replace it)\n",
                    args.options.output.c_str());
       return 0;

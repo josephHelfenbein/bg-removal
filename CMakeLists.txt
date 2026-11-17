@@ -60,6 +60,9 @@ set(BGREMOVE_CORE_SOURCES
   src/infer/preprocess.cpp
   src/infer/session.cpp
   src/refine/compose.cpp
+  src/refine/fast_guided_filter.cpp
+  src/refine/foreground.cpp
+  src/refine/render.cpp
   src/params.cpp
   src/pipeline.cpp
   src/version.cpp
@@ -126,9 +129,11 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_cli.cpp
     tests/test_compose.cpp
     tests/test_decode.cpp
+    tests/test_encode.cpp
     tests/test_metadata.cpp
     tests/test_params.cpp
     tests/test_preprocess.cpp
+    tests/test_refine.cpp
     tests/test_sha256.cpp
     tests/test_version.cpp
   )

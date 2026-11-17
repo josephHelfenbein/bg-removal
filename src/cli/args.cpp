@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "bgremove/error.hpp"
@@ -12,13 +13,20 @@ namespace fs = std::filesystem;
 const char* const kUsage =
     "usage: bgremove INPUT [-o OUTPUT] [options]\n"
     "\n"
-    "Removes the background from INPUT (JPEG, PNG, WebP or TIFF) and writes a PNG\n"
+    "Removes the background from INPUT (JPEG, PNG, WebP or TIFF) and writes an image\n"
     "with alpha.\n"
     "\n"
-    "  -o, --output FILE       output path (default: INPUT's name + _nobg.png, next to it)\n"
-    "      --model NAME|PATH   \"general\" (the cached model) or an .onnx file\n"
+    "  -o, --output FILE       output path (default: INPUT's name + _nobg, next to it)\n"
+    "      --format png|webp|tiff\n"
+    "                          output format (default: from OUTPUT's extension, else png)\n"
+    "      --depth 8|16        output bit depth (default: the input's; WebP is 8-bit only)\n"
+    "      --mask-only         write just the alpha, as a grayscale image\n"
     "      --no-refine         plain upsampled alpha and source colors\n"
-    "      --threads N         threads for inference and compositing (default: all cores)\n"
+    "      --model NAME|PATH   \"general\" (the cached model) or an .onnx file\n"
+    "      --params FILE       refinement settings to use instead of the built-in ones\n"
+    "      --png-level N       zlib level 0-9 for PNG and TIFF, lossless preset for WebP\n"
+    "                          (default: 2)\n"
+    "      --threads N         threads for inference and refinement (default: all cores)\n"
     "      --max-megapixels N  refuse images larger than this (default: 64)\n"
     "      --overwrite         replace OUTPUT if it exists (default: leave it and skip)\n"
     "      --timings           print stage times and peak memory as JSON on stderr\n"
@@ -29,17 +37,34 @@ namespace {
 
 [[noreturn]] void bad_args(const std::string& message) { throw Error(ErrorKind::BadArgs, message); }
 
-double positive_number(const std::string& flag, const std::string& value) {
+double number(const std::string& flag, const std::string& value) {
   char* end = nullptr;
   const double v = std::strtod(value.c_str(), &end);
-  if (value.empty() || *end != '\0' || !(v > 0)) bad_args(flag + " needs a positive number, got '" + value + "'");
+  if (value.empty() || *end != '\0') bad_args(flag + " needs a number, got '" + value + "'");
   return v;
+}
+
+int whole_number(const std::string& flag, const std::string& value, int lo, int hi) {
+  const double v = number(flag, value);
+  if (v != int(v) || v < lo || v > hi) {
+    bad_args(flag + " needs a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
+  }
+  return int(v);
+}
+
+std::optional<OutputFormat> format_named(const std::string& name) {
+  if (name == "png") return OutputFormat::Png;
+  if (name == "webp") return OutputFormat::Webp;
+  if (name == "tiff" || name == "tif") return OutputFormat::Tiff;
+  return std::nullopt;
 }
 
 }  // namespace
 
 Args parse_args(int argc, char** argv) {
   Args args;
+  Options& o = args.options;
+  std::optional<OutputFormat> format;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     std::string value;
@@ -56,8 +81,9 @@ Args parse_args(int argc, char** argv) {
       if (i + 1 >= argc) bad_args(arg + " needs a value");
       return argv[++i];
     };
-    auto no_value = [&] {
+    auto flag = [&](bool& target) {
       if (inline_value) bad_args(arg + " doesn't take a value");
+      target = true;
     };
 
     if (arg == "-h" || arg == "--help") {
@@ -67,43 +93,62 @@ Args parse_args(int argc, char** argv) {
       args.action = Action::Version;
       return args;
     } else if (arg == "-o" || arg == "--output") {
-      args.options.output = take_value();
+      o.output = take_value();
+    } else if (arg == "--format") {
+      const std::string name = take_value();
+      format = format_named(name);
+      if (!format) bad_args("--format needs png, webp or tiff, got '" + name + "'");
+    } else if (arg == "--depth") {
+      const std::string d = take_value();
+      if (d != "8" && d != "16") bad_args("--depth needs 8 or 16, got '" + d + "'");
+      o.depth = std::stoi(d);
     } else if (arg == "--model") {
-      args.options.model = take_value();
+      o.model = take_value();
+    } else if (arg == "--params") {
+      args.params_file = take_value();
+    } else if (arg == "--png-level") {
+      args.png_level = whole_number(arg, take_value(), 0, 9);
     } else if (arg == "--threads") {
-      const double n = positive_number(arg, take_value());
-      if (n != int(n)) bad_args("--threads needs a whole number");
-      args.options.threads = int(n);
+      o.threads = whole_number(arg, take_value(), 1, 1024);
     } else if (arg == "--max-megapixels") {
-      args.options.max_megapixels = positive_number(arg, take_value());
+      o.max_megapixels = number(arg, take_value());
+      if (!(o.max_megapixels > 0)) bad_args("--max-megapixels needs a positive number");
+    } else if (arg == "--mask-only") {
+      flag(o.mask_only);
     } else if (arg == "--no-refine") {
-      no_value();
-      args.options.no_refine = true;
+      flag(o.no_refine);
     } else if (arg == "--overwrite") {
-      no_value();
-      args.options.overwrite = true;
+      flag(o.overwrite);
     } else if (arg == "--timings") {
-      no_value();
-      args.timings = true;
+      flag(args.timings);
     } else if (arg.size() > 1 && arg[0] == '-') {
       bad_args("unknown option " + arg);
-    } else if (!args.options.input.empty()) {
-      bad_args("only one input is supported, got '" + args.options.input + "' and '" + arg + "'");
+    } else if (!o.input.empty()) {
+      bad_args("only one input is supported, got '" + o.input + "' and '" + arg + "'");
     } else {
-      args.options.input = arg;
+      o.input = arg;
     }
   }
 
-  if (args.options.input.empty()) bad_args("no input given");
-  const fs::path in(args.options.input);
+  if (o.input.empty()) bad_args("no input given");
+  const fs::path in(o.input);
   if (fs::is_directory(in)) bad_args("batch mode (a directory as INPUT) isn't implemented yet");
-  if (!fs::is_regular_file(in)) bad_args("no such file: " + args.options.input);
-  if (args.options.output.empty()) args.options.output = default_output_path(args.options.input);
-  if (fs::path(args.options.output).extension() != ".png") {
-    bad_args("only PNG output is supported for now, so OUTPUT has to end in .png");
+  if (!fs::is_regular_file(in)) bad_args("no such file: " + o.input);
+
+  // The format comes from --format, else OUTPUT's extension, else PNG.
+  if (!o.output.empty()) {
+    std::string ext = fs::path(o.output).extension().string();
+    if (!ext.empty()) ext.erase(0, 1);
+    const std::optional<OutputFormat> from_name = format_named(ext);
+    if (!from_name) bad_args("can't tell the format from '" + o.output + "'; use .png, .webp or .tif");
+    if (format && *format != *from_name) bad_args("--format doesn't match OUTPUT's extension");
+    format = from_name;
   }
+  o.format = format.value_or(OutputFormat::Png);
+  if (o.format == OutputFormat::Webp && o.depth == 16) bad_args("WebP is 8-bit only, so --depth 16 can't be used");
+  if (o.output.empty()) o.output = default_output_path(o.input, o.format);
   std::error_code ec;
-  if (fs::equivalent(in, args.options.output, ec)) bad_args("OUTPUT would overwrite INPUT");
+  if (fs::equivalent(in, o.output, ec)) bad_args("OUTPUT would overwrite INPUT");
   return args;
 }
 

@@ -164,15 +164,15 @@ void finish_tiff_pixels(Image& img, bool min_is_white, bool associated_alpha) {
 
 }  // namespace
 
-Format sniff_format(const uint8_t* d, size_t n) {
+InputFormat sniff_format(const uint8_t* d, size_t n) {
   auto starts = [&](size_t at, const char* magic, size_t len) {
     return n >= at + len && std::memcmp(d + at, magic, len) == 0;
   };
-  if (starts(0, "\xFF\xD8\xFF", 3)) return Format::Jpeg;
-  if (starts(0, "\x89PNG\r\n\x1A\n", 8)) return Format::Png;
-  if (starts(0, "RIFF", 4) && starts(8, "WEBP", 4)) return Format::Webp;
+  if (starts(0, "\xFF\xD8\xFF", 3)) return InputFormat::Jpeg;
+  if (starts(0, "\x89PNG\r\n\x1A\n", 8)) return InputFormat::Png;
+  if (starts(0, "RIFF", 4) && starts(8, "WEBP", 4)) return InputFormat::Webp;
   if (starts(0, "II*\0", 4) || starts(0, "MM\0*", 4) || starts(0, "II+\0", 4) || starts(0, "MM\0+", 4)) {
-    return Format::Tiff;
+    return InputFormat::Tiff;
   }
   if (starts(4, "ftyp", 4)) {
     if (starts(8, "avif", 4) || starts(8, "avis", 4)) bad_input("AVIF images are not supported");
@@ -412,10 +412,10 @@ Image decode_memory(const uint8_t* data, size_t size, const DecodeOptions& optio
   int orientation = 1;
   Image img;
   switch (sniff_format(data, size)) {
-    case Format::Jpeg: img = decode_jpeg(data, size, options, &orientation); break;
-    case Format::Png: img = decode_png(data, size, options, &orientation); break;
-    case Format::Webp: img = decode_webp(data, size, options, &orientation); break;
-    case Format::Tiff: img = decode_tiff(data, size, options, &orientation); break;
+    case InputFormat::Jpeg: img = decode_jpeg(data, size, options, &orientation); break;
+    case InputFormat::Png: img = decode_png(data, size, options, &orientation); break;
+    case InputFormat::Webp: img = decode_webp(data, size, options, &orientation); break;
+    case InputFormat::Tiff: img = decode_tiff(data, size, options, &orientation); break;
   }
   return apply_orientation(std::move(img), orientation);
 }

@@ -1,0 +1,26 @@
+# The model bgremove is pinned to. Plain `key = value` lines, # for comments.
+# Every Python load uses revision = hf_revision. That was the head of main on
+# 2026-11-16.
+#
+# Training sets for the general 1024 px Swin-L model, from the model zoo table
+# in the BiRefNet GitHub README (commit f7079632, 2026-10-25):
+#   DIS5K-TR, DIS-TEs, DUTS-TR_TE, HRSOD-TR_TE, UHRSD-TR_TE, HRS10K-TR_TE,
+#   TR-P3M-10k, TE-P3M-500-NP, TE-P3M-500-P, TR-humans (schirrmacher/humans)
+# So P3M-500-NP can't be a test set. Distinctions-646, AIM-500 and AM-2k
+# aren't listed and are fine to test on. The Hugging Face model card still
+# says "trained on DIS-TR", but that sentence dates from the original DIS
+# release; the model zoo table is the up-to-date list.
+#
+# The weights at this revision are stored as FP16 (444 MB). We upcast to FP32.
+
+hf_repo = ZhengPeng7/BiRefNet
+hf_revision = e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4
+input_size = 1024
+
+# Written by tools/export_onnx.py: FP32, fixed 1x3x1024x1024 input, logits out
+# (apply the sigmoid yourself). Route "native" means ONNX DeformConv at
+# opset 19; "dcx" would mean deform_conv2d_onnx_exporter.
+onnx_file = birefnet_general_1024.onnx
+onnx_route = native
+onnx_opset = 19
+onnx_sha256 = 9b25c7b16d8be78f86c19a033855fcad0499af3c847cdcd30060c33e2f19682d

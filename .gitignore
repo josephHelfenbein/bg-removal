@@ -1,0 +1,25 @@
+# Build trees
+/build/
+/build-*/
+/cmake-build-*/
+compile_commands.json
+
+# Python
+/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Tool output, caches, models and datasets
+/work/
+/data/
+*.onnx
+*.onnx.data
+*.safetensors
+*.pth
+*.engine
+*.npy
+
+.DS_Store
+.vscode/
+.idea/

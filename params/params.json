@@ -1,0 +1,13 @@
+{
+  "subsample_factor": 0,
+  "subsample_long_side": 2048,
+  "radius_1024": 8,
+  "eps": 0.0001,
+  "tau0": 0.0,
+  "tau1": 0.0,
+  "foreground": "blur_fusion",
+  "blur_size_1": 90,
+  "blur_size_2": 6,
+  "blur_sizes_scaled": false,
+  "png_level": 2
+}

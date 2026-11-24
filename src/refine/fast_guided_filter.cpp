@@ -10,8 +10,6 @@
 namespace bgremove {
 namespace {
 
-using Plane = std::vector<double>;
-
 // Guide value of color channel c, with gray copied into all three.
 template <class T>
 float guide(const T* pixel, int c, int channels, float maxval) {
@@ -45,35 +43,47 @@ void box_downsample(const Image& src, int s, int sw, int sh, std::vector<float> 
   });
 }
 
-// Per pixel a = (Sigma + eps I)^-1 cov(I, p) and b = mean_p - a . mean_I,
-// with the symmetric 3x3 system solved by cofactors.
-void solve(const Plane (&mean_I)[3], const Plane& mean_p, const Plane (&corr_II)[6], const Plane (&corr_Ip)[3],
-           double eps, int w, int h, int threads, Plane (&a)[3], Plane& b) {
-  parallel_for(0, h, threads, [&](int lo, int hi) {
-    for (size_t i = size_t(lo) * w; i < size_t(hi) * w; ++i) {
-      const double mr = mean_I[0][i], mg = mean_I[1][i], mb = mean_I[2][i], mp = mean_p[i];
-      const double s11 = corr_II[0][i] - mr * mr + eps;
-      const double s12 = corr_II[1][i] - mr * mg;
-      const double s13 = corr_II[2][i] - mr * mb;
-      const double s22 = corr_II[3][i] - mg * mg + eps;
-      const double s23 = corr_II[4][i] - mg * mb;
-      const double s33 = corr_II[5][i] - mb * mb + eps;
-      const double c11 = s22 * s33 - s23 * s23;
-      const double c12 = s13 * s23 - s12 * s33;
-      const double c13 = s12 * s23 - s13 * s22;
-      const double c22 = s11 * s33 - s13 * s13;
-      const double c23 = s12 * s13 - s11 * s23;
-      const double c33 = s11 * s22 - s12 * s12;
-      // det >= eps^3 in exact arithmetic; the floor is only there for rounding.
-      const double inv_det = 1.0 / std::max(s11 * c11 + s12 * c12 + s13 * c13, 1e-300);
-      const double pr = corr_Ip[0][i] - mr * mp, pg = corr_Ip[1][i] - mg * mp, pb = corr_Ip[2][i] - mb * mp;
-      const double a0 = (c11 * pr + c12 * pg + c13 * pb) * inv_det;
-      const double a1 = (c12 * pr + c22 * pg + c23 * pb) * inv_det;
-      const double a2 = (c13 * pr + c23 * pg + c33 * pb) * inv_det;
-      a[0][i] = a0;
-      a[1][i] = a1;
-      a[2][i] = a2;
-      b[i] = mp - (a0 * mr + a1 * mg + a2 * mb);
+// Box means with clipped windows: the mean over the part of the (2r+1)^2
+// window inside the image, as in He's reference code. load and emit work as in
+// box_sums in foreground.cpp, and so does the threading.
+constexpr int kColumnBlock = 64;
+
+template <int C, class Load, class Emit>
+void box_means(int w, int h, int r, int threads, Load load, Emit emit) {
+  const int blocks = (w + kColumnBlock - 1) / kColumnBlock;
+  parallel_for(0, blocks, threads, [&](int b0, int b1) {
+    const int lo = b0 * kColumnBlock, hi = std::min(w, b1 * kColumnBlock);
+    const int c0 = std::max(0, lo - r), c1 = std::min(w, hi + r);  // columns [c0, c1) are needed
+    std::vector<double> V(size_t(c1 - c0) * C, 0.0);
+    auto update = [&](int y, double sign) {
+      double v[C];
+      for (int x = c0; x < c1; ++x) {
+        load(y, x, v);
+        for (int c = 0; c < C; ++c) V[size_t(x - c0) * C + c] += sign * v[c];
+      }
+    };
+    for (int y = 0; y <= std::min(r, h - 1); ++y) update(y, 1.0);
+    for (int y = 0; y < h; ++y) {
+      if (y > 0) {
+        if (y + r < h) update(y + r, 1.0);
+        if (y - r - 1 >= 0) update(y - r - 1, -1.0);
+      }
+      const double rows = std::min(y + r, h - 1) - std::max(y - r, 0) + 1;
+      double acc[C] = {}, mean[C];
+      for (int x = lo; x < hi; ++x) {
+        if (x % kColumnBlock == 0) {
+          for (int c = 0; c < C; ++c) acc[c] = 0.0;
+          for (int i = std::max(0, x - r); i <= std::min(w - 1, x + r); ++i) {
+            for (int c = 0; c < C; ++c) acc[c] += V[size_t(i - c0) * C + c];
+          }
+        } else {
+          if (x + r < w) for (int c = 0; c < C; ++c) acc[c] += V[size_t(x + r - c0) * C + c];
+          if (x - r - 1 >= 0) for (int c = 0; c < C; ++c) acc[c] -= V[size_t(x - r - 1 - c0) * C + c];
+        }
+        const double cols = std::min(x + r, w - 1) - std::max(x - r, 0) + 1;
+        for (int c = 0; c < C; ++c) mean[c] = acc[c] / (rows * cols);
+        emit(y, x, mean);
+      }
     }
   });
 }
@@ -144,39 +154,9 @@ int radius_at_scale(const Params& params, int long_side, int s) {
 }
 
 void box_mean(const double* in, double* out, int w, int h, int r, int threads) {
-  // Vertical running sums into `out`, then horizontal ones in place.
-  parallel_for(0, w, threads, [&](int lo, int hi) {
-    const int n = hi - lo;
-    std::vector<double> sum(n, 0.0);
-    for (int y = 0; y <= std::min(r, h - 1); ++y) {
-      for (int x = 0; x < n; ++x) sum[x] += in[size_t(y) * w + lo + x];
-    }
-    for (int y = 0; y < h; ++y) {
-      if (y > 0) {
-        if (y + r < h) for (int x = 0; x < n; ++x) sum[x] += in[size_t(y + r) * w + lo + x];
-        if (y - r - 1 >= 0) for (int x = 0; x < n; ++x) sum[x] -= in[size_t(y - r - 1) * w + lo + x];
-      }
-      std::copy(sum.begin(), sum.end(), out + size_t(y) * w + lo);
-    }
-  });
-  parallel_for(0, h, threads, [&](int lo, int hi) {
-    std::vector<double> line(w);
-    for (int y = lo; y < hi; ++y) {
-      double* row = out + size_t(y) * w;
-      std::copy(row, row + w, line.begin());
-      const double rows = std::min(y + r, h - 1) - std::max(y - r, 0) + 1;
-      double sum = 0.0;
-      for (int x = 0; x <= std::min(r, w - 1); ++x) sum += line[x];
-      for (int x = 0; x < w; ++x) {
-        if (x > 0) {
-          if (x + r < w) sum += line[x + r];
-          if (x - r - 1 >= 0) sum -= line[x - r - 1];
-        }
-        const double cols = std::min(x + r, w - 1) - std::max(x - r, 0) + 1;
-        row[x] = sum / (rows * cols);
-      }
-    }
-  });
+  box_means<1>(
+      w, h, r, threads, [&](int y, int x, double* v) { v[0] = in[size_t(y) * w + x]; },
+      [&](int y, int x, const double* mean) { out[size_t(y) * w + x] = mean[0]; });
 }
 
 void fast_guided_filter(const Image& src, const float* a0, int r, double eps, int s, int threads, float* alpha) {
@@ -189,41 +169,66 @@ void fast_guided_filter(const Image& src, const float* a0, int r, double eps, in
   std::vector<float> p(n);
   {
     const AlphaUpsampler resize(a0, kModelSize, kModelSize, sw, sh);
-    std::vector<float> scratch(kModelSize);
-    resize.rows(0, sh, p.data(), scratch.data());
+    parallel_for(0, sh, threads, [&](int lo, int hi) {
+      std::vector<float> scratch(kModelSize);
+      resize.rows(lo, hi, &p[size_t(lo) * sw], scratch.data());
+    });
   }
 
-  // Box means of I, p, the six products I_i * I_j and I_i * p, in float64.
-  // Each input plane is built just before it's filtered.
-  Plane mean_I[3], mean_p, corr_II[6], corr_Ip[3], tmp(n);
-  auto filtered = [&](auto value) {
-    for (size_t i = 0; i < n; ++i) tmp[i] = value(i);
-    Plane out(n);
-    box_mean(tmp.data(), out.data(), sw, sh, r, threads);
-    return out;
-  };
-  for (int c = 0; c < 3; ++c) mean_I[c] = filtered([&](size_t i) { return double(I[c][i]); });
-  mean_p = filtered([&](size_t i) { return double(p[i]); });
-  const int pairs[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
-  for (int k = 0; k < 6; ++k) {
-    const auto& u = I[pairs[k][0]];
-    const auto& v = I[pairs[k][1]];
-    corr_II[k] = filtered([&](size_t i) { return double(u[i]) * double(v[i]); });
-  }
-  for (int c = 0; c < 3; ++c) corr_Ip[c] = filtered([&](size_t i) { return double(I[c][i]) * double(p[i]); });
+  // Box means of I, p, the six products I_i * I_j and the three I_i * p, in
+  // float64, then per pixel a = (Sigma + eps I)^-1 cov(I, p) and
+  // b = mean_p - a . mean_I, with the symmetric 3x3 system solved by
+  // cofactors. a and b are worked out as each pixel's means come out, so the
+  // thirteen mean planes are never stored.
+  std::vector<double> ab(n * 4);  // a0, a1, a2, b per pixel
+  box_means<13>(
+      sw, sh, r, threads,
+      [&](int y, int x, double* v) {
+        const size_t i = size_t(y) * sw + x;
+        const double r_ = I[0][i], g = I[1][i], b = I[2][i], q = p[i];
+        v[0] = r_, v[1] = g, v[2] = b, v[3] = q;
+        v[4] = r_ * r_, v[5] = r_ * g, v[6] = r_ * b, v[7] = g * g, v[8] = g * b, v[9] = b * b;
+        v[10] = r_ * q, v[11] = g * q, v[12] = b * q;
+      },
+      [&](int y, int x, const double* m) {
+        const double mr = m[0], mg = m[1], mb = m[2], mp = m[3];
+        const double s11 = m[4] - mr * mr + eps;
+        const double s12 = m[5] - mr * mg;
+        const double s13 = m[6] - mr * mb;
+        const double s22 = m[7] - mg * mg + eps;
+        const double s23 = m[8] - mg * mb;
+        const double s33 = m[9] - mb * mb + eps;
+        const double c11 = s22 * s33 - s23 * s23;
+        const double c12 = s13 * s23 - s12 * s33;
+        const double c13 = s12 * s23 - s13 * s22;
+        const double c22 = s11 * s33 - s13 * s13;
+        const double c23 = s12 * s13 - s11 * s23;
+        const double c33 = s11 * s22 - s12 * s12;
+        // det >= eps^3 in exact arithmetic; the floor is only there for rounding.
+        const double inv_det = 1.0 / std::max(s11 * c11 + s12 * c12 + s13 * c13, 1e-300);
+        const double pr = m[10] - mr * mp, pg = m[11] - mg * mp, pb = m[12] - mb * mp;
+        double* out = &ab[(size_t(y) * sw + x) * 4];
+        out[0] = (c11 * pr + c12 * pg + c13 * pb) * inv_det;
+        out[1] = (c12 * pr + c22 * pg + c23 * pb) * inv_det;
+        out[2] = (c13 * pr + c23 * pg + c33 * pb) * inv_det;
+        out[3] = mp - (out[0] * mr + out[1] * mg + out[2] * mb);
+      });
+  for (auto& plane : I) std::vector<float>().swap(plane);
+  std::vector<float>().swap(p);
 
-  Plane a[3] = {Plane(n), Plane(n), Plane(n)}, b(n);
-  solve(mean_I, mean_p, corr_II, corr_Ip, eps, sw, sh, threads, a, b);
-  for (auto& plane : corr_II) Plane().swap(plane);
-  for (auto& plane : corr_Ip) Plane().swap(plane);
-
-  std::vector<float> mean_a[3], mean_b(n);
-  for (int c = 0; c < 3; ++c) {
-    box_mean(a[c].data(), tmp.data(), sw, sh, r, threads);
-    mean_a[c].assign(tmp.begin(), tmp.end());
-  }
-  box_mean(b.data(), tmp.data(), sw, sh, r, threads);
-  mean_b.assign(tmp.begin(), tmp.end());
+  std::vector<float> mean_a[3] = {std::vector<float>(n), std::vector<float>(n), std::vector<float>(n)}, mean_b(n);
+  box_means<4>(
+      sw, sh, r, threads,
+      [&](int y, int x, double* v) {
+        const double* in = &ab[(size_t(y) * sw + x) * 4];
+        for (int c = 0; c < 4; ++c) v[c] = in[c];
+      },
+      [&](int y, int x, const double* m) {
+        const size_t i = size_t(y) * sw + x;
+        for (int c = 0; c < 3; ++c) mean_a[c][i] = float(m[c]);
+        mean_b[i] = float(m[3]);
+      });
+  std::vector<double>().swap(ab);
 
   if (src.bits == 16) apply<uint16_t>(src, mean_a, mean_b, sw, sh, s, threads, alpha);
   else apply<uint8_t>(src, mean_a, mean_b, sw, sh, s, threads, alpha);

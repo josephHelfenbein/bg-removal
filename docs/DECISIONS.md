@@ -381,3 +381,263 @@ temporaries.
 
 **The decoder's `Format` enum is now `InputFormat`**, so it doesn't clash with
 `OutputFormat` in the public header.
+
+## 2026-11-17, Phase 4
+
+### Bring-up on Linux
+
+**Where the GPU libraries come from.** Arch's `onnxruntime-cuda` is 1.29 and has no
+TensorRT provider, so ONNX Runtime is Microsoft's 1.32.0 CUDA 13 release, the same
+version as the Mac build. Its TensorRT provider links `libnvinfer.so.10` and was built
+against TensorRT 10.14.1.48 (`tools/ci_build` at v1.32.0). The AUR only has TensorRT 11,
+which has a different soname, so TensorRT is NVIDIA's 10.14.1.48 tarball. Python 3.12
+is uv's build, because pacman no longer has it and the owner chose not to build the
+AUR package.
+
+**`ONNXRUNTIME_ROOT`.** The release ships a `.pc` file and CMake config that point at
+`/usr/local`, `lib64/` and `include/onnxruntime/`, none of which match the tarball, so
+CMake makes its own imported target from the root. pkg-config is still the default.
+
+**The decode tests are bit-exact here too.** Arch has the same libjpeg-turbo (3.2.0),
+LittleCMS (2.19) and libwebp (1.6.0) as Pillow's wheels, and every decode test passed
+without changes.
+
+**The "P3" test image is tagged sRGB on Linux.** `make_synthetic.py` wrote
+`02_png16_p3.png` with no profile when macOS's Display P3 file wasn't there, so
+`Encode.KeepsTheIccProfileInEveryFormat` had nothing to check and failed. It now falls
+back to an sRGB profile, as `make_golden.py` already did. The ICC round trip is tested
+again, but on Linux the P3-to-sRGB conversion of the model copy isn't exercised.
+
+### Providers
+
+**`--device`.** `auto` tries the providers this build has, in the spec's order, and
+keeps the first that loads. A provider that's asked for and isn't there exits with 4,
+and so does `dml` anywhere but Windows. The line on stderr naming the provider comes
+from ONNX Runtime's own record of where each node went
+(`session.record_ep_graph_assignment_info`), not from its logs.
+
+**The TensorRT plugin library is loaded by bgremove.** TensorRT runs DeformConv through
+its ModulatedDeformConv2d plugin, which lives in `libnvinfer_plugin.so.10`. ONNX Runtime
+opens that library from `libonnxruntime.so`, whose RUNPATH hides the executable's search
+path, so it wasn't found: all 20 DeformConv nodes went to CUDA and the graph split into
+21 TensorRT subgraphs. bgremove now opens `libnvinfer.so.10` and the plugin library
+itself before making the session, and ONNX Runtime's later dlopen finds them by name.
+The whole graph, 2738 nodes, is now one TensorRT subgraph. `libnvinfer` itself is found
+through an old-style DT_RPATH (`--disable-new-dtags`), which unlike RUNPATH also applies
+to libraries the provider pulls in.
+
+**Nothing CUDA is linked.** NVML (GPU name, compute capability, memory use) and
+libnvinfer are opened with dlopen, so a GPU build still starts on a machine without the
+driver and runs on the CPU.
+
+**FP32 on the GPU means FP32.** TF32 is off: `use_tf32=0` on the CUDA provider and
+`NVIDIA_TF32_OVERRIDE=0`, which TensorRT reads when it builds an engine. It's set for
+FP16 engines too, because the engine's file name doesn't record it. A0 is then within
+5.9e-5 of PyTorch on CUDA and 1.0e-5 on TensorRT.
+
+**CUDA provider settings were measured, not guessed.** On a cold 12 MP run, cuDNN's
+fixed default convolution algorithm (`cudnn_conv_algo_search=DEFAULT`) was as fast as
+the heuristic and exhaustive searches in FP32 and took a third of the GPU memory in
+FP16 (2.7 GB against 7.2 GB for the heuristic search), and it can't pick different
+kernels on different runs. The
+arena's default growth used less memory than `kSameAsRequested` (4.3 GB against
+5.2 GB). `UpdateCUDAProviderOptions` resets every key it isn't given, so all of them go
+in one call.
+
+**The memory pattern is off.** With it on, the second run in a session allocates the
+planned block on top of what the first run left in the arena. In batch mode that took
+CUDA from 4.3 to 8.4 GB of GPU memory and the CPU from 5.4 to 7.8 GB of RAM. Turning it
+off changed neither speed nor output.
+
+**Engine cache names.** The TensorRT engine and timing caches live in `tensorrt/` under
+the model cache directory. The engine name starts with the first 16 hex digits of the
+model's SHA-256, the TensorRT version, the GPU's name and compute capability, and the
+precision; ONNX Runtime adds its own graph hash after that. For `--model PATH` the file
+is hashed for this, which only happens when TensorRT is tried.
+
+**Determinism holds per engine.** Two runs on the same provider gave identical bytes on
+CPU, CUDA and TensorRT. Two engines built separately from the same model did not: their
+outputs differed in 2 of 786,432 pixels, by one alpha level, because TensorRT times
+tactics while building. The cached engine is what keeps later runs identical. The timing
+cache, kept next to it, should make a rebuild pick the same tactics; that wasn't
+checked.
+
+**The engine build** took 124 s with no timing cache, at a peak of 9.2 GB of RAM and
+4.1 GB of GPU memory. It happens once per model, TensorRT version, GPU and precision.
+A TensorRT session itself holds about 6.1 GB of RAM, more than the CPU provider's 4.7,
+probably because ONNX Runtime keeps the ONNX weights as well as the engine; that wasn't
+looked into, since it's under the 8 GB target.
+
+### FP16
+
+**`--precision fp32|fp16`, FP32 by default.** The spec allows FP16 only after the parity
+check and names no flag for it. FP16 is TensorRT's FP16 mode on the FP32 model, or on
+CUDA a converted copy. The CPU provider only runs FP32: `--device cpu --precision fp16`
+exits with 2, and `auto` falling back to the CPU says it's running FP32.
+
+**Which file CUDA runs in FP16.** For `--model general` it's the cached FP16 copy,
+checked against `onnx_fp16_sha256`. For `--model PATH` it's PATH with `_fp16` before the
+extension, the name `convert_fp16.py` gives it, unless PATH already ends that way; if
+it's missing that's exit 4. At first a PATH was used as given, so `--precision fp16`
+with the FP32 file quietly ran FP32 on CUDA, which the first scale test showed.
+
+**The FP16 copy** is made by `tools/convert_fp16.py` with
+`onnxruntime.transformers.float16`, which is already in the pinned onnxruntime wheel, so
+nothing new is pinned. It keeps the converter's default list of FP32-only ops and FP32
+inputs and outputs, gives the same bytes on every run, and its hash is in `MODEL.lock`
+as `onnx_fp16_sha256`.
+
+**The parity check ran on the fake manifest only.** There's no `$BGREMOVE_DATA` here. On
+the six fake composites FP16's MAD was 0.21% from FP32's on TensorRT and 0.01% on CUDA,
+inside the spec's 2%, but the real check on the D646 test split is still to do. The raw
+A0 difference on the synthetic images was larger on TensorRT (mean 3.5e-5, max 0.088)
+than on CUDA (mean 2e-6, max 6.8e-3). Keeping TensorRT's LayerNorm in FP32
+(`trt_layer_norm_fp32_fallback`) barely changed it, so it isn't used.
+
+### Refinement and output
+
+**PNG is written by bgremove, not libspng.** PNG encoding took 2.7 s at 50 MP, as long
+as the foreground step, and libspng compresses on one thread. The writer filters rows with
+libpng's heuristic and deflates fixed blocks of 16 rows in parallel with zlib-ng's own
+API; each block is primed with the 32 KB before it and ends with a sync flush, and a
+final empty block and the combined Adler-32 close the stream, as pigz does. Because the
+blocks don't depend on the thread count, neither do the bytes. libspng still does all
+the decoding. At level 2 the scale test's files came out 16 to 21% smaller than
+libspng's, since zlib-ng's level 2 isn't zlib's.
+
+**TIFF strips are compressed by bgremove too**, 64 rows each with the horizontal
+predictor, on several threads, and handed to libtiff as raw strips. These files came
+out about 7% larger than libtiff's at level 2.
+
+**Box sums run down then across, in cache.** Blur fusion's three blurs per pass are one
+sliding box sum over seven channels (alpha, F times alpha, B times one minus alpha),
+with F worked out as each box comes out, so none of the blurred images is stored. The
+guided filter does its thirteen box means and the 3x3 solve the same way. Each thread
+keeps float64 column sums for its columns and slides them down a row at a time. The
+horizontal sum starts afresh at fixed column blocks (256 for blur fusion, 64 for the
+guided filter), and threads get whole blocks, so the rounding doesn't depend on the
+thread count; a test checks that. No golden test went from exact to merely within
+tolerance. The refined alpha still differs from Python's by at most 4.8e-7. The colors
+moved closer: the largest difference went from 1 level to 0 in 13 of the 16 golden
+cases, because summing down first matches cv2.blur's rounding more often.
+
+**`total_ms` is the sum of the stages** rather than a separate clock, so a batch run's
+images add up the same way as single ones.
+
+### Batch
+
+**Split between M11 and M13.** The spec puts batch decode overlapped with inference in
+Phase 4 and batch mode in Phase 5. The overlap only means something in batch mode, so
+Phase 4 has the core: a folder as INPUT, `-o` as the output folder, one session, and
+the next image decoded and its model input prepared on another thread while the
+current one is on the model. `--recursive`, continuing after a failure, the summary and
+exit code 1 are M13's; for now a batch stops at the first failure with that file's exit
+code.
+
+**Batch details.** Only files directly in the folder with an image extension (`.jpg`,
+`.jpeg`, `.png`, `.webp`, `.tif`, `.tiff`, any case) count; the format still comes from
+the magic bytes. Outputs are `NAME_nobg.EXT`, the single-file default, which is also
+what `eval.py --predictions` expects. Two inputs that would write the same output are
+exit 2, and so is an output folder that's the input folder or inside it, since the next
+run would take the outputs for inputs. The first image decodes while the session is
+created. At most two images are in memory, and the session isn't freed before
+refinement as it is for a single file, so its memory adds to the refinement's; at
+50 MP the peak was 6.6 GB on TensorRT. `--timings` prints one line per image, with
+`model_load_ms` only on the first.
+
+## 2026-11-17, Phase 5
+
+### download-model
+
+**Where the files come from.** `BGREMOVE_MODEL_URL` (a CMake cache variable) defaults
+to this repo's `models-v1` GitHub release, as the owner chose, and each file is fetched
+from `URL/FILE`. The same variable in the environment overrides it at run time. That's
+how the tests point it at a local server, and it's also useful for a mirror; the hash
+still comes from `MODEL.lock`, so it can't be used to slip in a different model.
+
+**The FP16 copies are downloaded only when asked for.** `download-model general` gets
+the FP32 file, which is all the CPU, CUDA FP32 and TensorRT need. `--precision fp16`
+gets the copy CUDA runs in FP16 instead. The spec's command has no such option; it's
+there because the FP16 copy came in Phase 4.
+
+**How a download goes.** It's written to `FILE.partial` in the model cache folder, which
+is only created once the first bytes arrive, and renamed when its SHA-256 matches. A
+file with the wrong hash is deleted. If a `.partial` is already there the download
+resumes from its end with a Range request; if the server can't resume, libcurl refuses
+its whole-file answer, and the download starts again from nothing. A cached file with
+the wrong hash is fetched again rather than kept. Failures are exit 4, the spec's code
+for a missing model; an unwritable cache folder is 5.
+
+**Only the CLI links libcurl.** `bgremove_core` and the test binaries don't, and the only
+call is `download-model`. The whole test suite passes in a network namespace with
+nothing but loopback (`unshare -rn`), and there `download-model` fails with exit 4.
+
+**The download tests serve the lite model** (181 MB) over 127.0.0.1 from a small server
+inside the test, which can cut its first answer short, flip a byte or ignore Range.
+The real URL can only be tried once the files are uploaded.
+
+### The lite model
+
+**Pinned the same way as general.** `ZhengPeng7/BiRefNet_lite` at the head of main on
+2026-11-17, exported by `export_onnx.py --variant lite` (native DeformConv, opset 19)
+and checked against PyTorch on the CPU with the same parity limits, with an FP16 copy
+from `convert_fp16.py --variant lite`. The model zoo table lists the same training sets
+for the Swin-T general model as for the Swin-L one, so the test-set rules are the same.
+Its keys in `MODEL.lock` are the general ones with a `lite_` prefix, rather than a
+second lock file. There's no golden A0 for lite, so the C++ side is only checked by the
+export's parity test and by running it.
+
+### Batch mode
+
+**Carrying on.** A file that fails is reported as it happens, with its error, and the
+batch goes on; the summary at the end counts written, skipped and failed files and
+lists the failures, and the exit code is 1 if any failed. A model or provider failure
+before the first image has run still ends the batch with exit 4, since nothing could
+run. With `--recursive`, symlinked folders aren't followed and unreadable ones are
+skipped.
+
+### Packaging
+
+**The tarball ships ONNX Runtime but nothing from NVIDIA**, as the owner chose. Its
+`lib/` has `libonnxruntime.so.1.32.0` and the provider libraries, which ONNX Runtime
+loads from its own folder, and the binary's search path is `$ORIGIN/../lib`. CUDA,
+cuDNN and TensorRT come from the system; the README says which versions and how to put
+TensorRT on the library path. The license summary in `THIRD_PARTY_NOTICES.md` records
+what NVIDIA's terms would allow if that changes.
+
+**The build tree's search path ends in an empty entry.** CMake adds a trailing `:` to
+the build-tree RPATH so it can rewrite it in place at install, and glibc reads the empty
+entry as the current directory. The installed binary's path is exactly `$ORIGIN/../lib`.
+`CMAKE_NO_BUILTIN_CHRPATH` would avoid it by relinking at install, but the Ninja
+generator refuses that, so it stays: don't run a build-tree binary from a folder you
+don't trust.
+
+**It's built on Arch and needs an Arch-like system**: the image libraries, zlib-ng and
+libcurl are the system's, and glibc is whatever Arch has. Windows and macOS packaging
+are left open, as the owner chose.
+
+**The clean-machine check wasn't run in a container.** There's no docker, podman or
+NVIDIA container toolkit here, and the owner chose to skip that. Instead the tarball was
+unpacked into an empty folder and run with an empty HOME, following the README.
+
+**"The test set" in the README** is the project's own tests (`ctest`, `pytest`), with the
+models from `download-model` passed to CMake, since there's no dataset to ship.
+
+**There's no license file for bgremove itself** in the repo, so the tarball has none
+either; that's the owner's decision.
+
+### Final checks
+
+**A TIFF could ask for gigabytes from a kilobyte.** A 60-second run of `fuzz_tiff` found a
+1.3 KB file claiming 35073 samples per pixel, which made the decoder zero-fill a 2.3 GB
+scanline buffer before libtiff refused the read. The megapixel limit doesn't cover
+samples per pixel or tile size. The tile or scanline buffer is now refused when it's
+over twice the image, with 64 MB always allowed for small images with big tiles; a
+real file is well inside that. `Decode.RefusesTiffBuffersFarBiggerThanTheImage` builds
+such a header by hand.
+
+**The final run was on an upgraded system**: driver 620.73.04, CUDA 13.5.0, cuDNN
+9.28.1.4, lcms2 2.20, libjpeg-turbo 3.2.1, clang 23.1.5 and libcurl 8.23.0 arrived with a
+system update and a reboot halfway through Phase 5. Everything was rebuilt from clean
+trees and every check was run again on them; the README's version table is the new
+one. TensorRT and ONNX Runtime are unchanged.

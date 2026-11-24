@@ -14,12 +14,15 @@ import common
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--device", default="cpu", choices=["auto", "cpu", "mps"])
-    device = common.pick_device(ap.parse_args().device)
+    ap.add_argument("--variant", choices=common.VARIANTS, default="general")
+    args = ap.parse_args()
+    device = common.pick_device(args.device)
 
     lock = common.read_lock()
-    model = common.load_model(device)
+    model = common.load_model(device, args.variant)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"{lock['hf_repo']}@{lock['hf_revision']} on {device}: {n_params / 1e6:.1f}M parameters")
+    repo, rev = lock[common.lock_key("hf_repo", args.variant)], lock[common.lock_key("hf_revision", args.variant)]
+    print(f"{repo}@{rev} on {device}: {n_params / 1e6:.1f}M parameters")
 
     x = torch.randn(1, 3, common.MODEL_SIZE, common.MODEL_SIZE, generator=torch.Generator().manual_seed(0))
     t0 = time.perf_counter()

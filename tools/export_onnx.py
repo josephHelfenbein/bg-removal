@@ -13,9 +13,11 @@ can't write out of the box. Two routes are tried, in this order:
 A route only counts if ONNX Runtime's CPU provider can run the result. The
 parity check runs both on CPU in FP32 and requires max |dA| < 1e-3 and
 mean |dA| < 1e-4 over all images. If it passes, the SHA-256 goes into
-tools/MODEL.lock. Tensor names are read back from the session.
+tools/MODEL.lock. Tensor names are read back from the session. --variant lite
+does the same for BiRefNet_lite, with the lite_ keys in MODEL.lock.
 
-    export_onnx.py [--route auto|native|dcx] [--parity IMAGES...] [--limit N] [--parity-only]
+    export_onnx.py [--variant general|lite] [--route auto|native|dcx] [--parity IMAGES...] [--limit N]
+                   [--parity-only]
 """
 from __future__ import annotations
 
@@ -117,7 +119,8 @@ def check_parity(sess, model, images: list[Path]) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", type=Path, default=common.WORK_DIR / "models" / "birefnet_general_1024.onnx")
+    ap.add_argument("--variant", choices=common.VARIANTS, default="general")
+    ap.add_argument("--out", type=Path, help="default: work/models/birefnet_VARIANT_1024.onnx")
     ap.add_argument("--route", choices=["auto", "native", "dcx"], default="auto")
     ap.add_argument("--parity", nargs="+", default=[str(common.WORK_DIR / "synthetic")],
                     help="images, directories or manifests")
@@ -125,6 +128,8 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0, help="only use the first N parity images")
     ap.add_argument("--parity-only", action="store_true", help="check an existing export")
     args = ap.parse_args()
+    args.out = args.out or common.WORK_DIR / "models" / f"birefnet_{args.variant}_1024.onnx"
+    key = lambda k: common.lock_key(k, args.variant)
 
     images = collect_inputs(args.parity)
     if args.limit:
@@ -133,7 +138,7 @@ def main() -> int:
         print(f"error: need at least {args.min_images} parity images, found {len(images)}", file=sys.stderr)
         return 2
 
-    model = common.load_model("cpu")
+    model = common.load_model("cpu", args.variant)
     if args.parity_only:
         sess = ort_session(args.out)
     else:
@@ -159,14 +164,14 @@ def main() -> int:
     digest = common.file_sha256(args.out)
     print(f"sha256 {digest}")
     if args.parity_only:
-        locked = common.read_lock().get("onnx_sha256")
+        locked = common.read_lock().get(key("onnx_sha256"))
         if digest != locked:
             print(f"error: MODEL.lock has sha256 {locked}", file=sys.stderr)
             return 1
         return 0
-    for key, value in [("onnx_file", args.out.name), ("onnx_route", route),
-                       ("onnx_opset", str(opset)), ("onnx_sha256", digest)]:
-        common.write_lock_value(key, value)
+    for k, value in [("onnx_file", args.out.name), ("onnx_route", route),
+                     ("onnx_opset", str(opset)), ("onnx_sha256", digest)]:
+        common.write_lock_value(key(k), value)
     print(f"updated {common.MODEL_LOCK}")
     return 0
 

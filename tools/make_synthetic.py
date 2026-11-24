@@ -4,7 +4,8 @@
 Each one is a shaded ball and a box on a textured background:
 
     01_jpeg_exif6.jpg   JPEG stored sideways with EXIF orientation 6
-    02_png16_p3.png     16-bit PNG tagged Display P3 (macOS system profile)
+    02_png16_p3.png     16-bit PNG tagged Display P3 (macOS system profile;
+                        elsewhere an sRGB profile, so no conversion happens)
     03_png_rgba.png     8-bit PNG with a soft source alpha
     04_gray.png         8-bit gray PNG
     05_tiff16.tif       16-bit TIFF, Deflate
@@ -21,7 +22,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageCms
 
 from common import EXIF_ORIENTATION, write_png
 
@@ -76,9 +77,13 @@ def main() -> int:
     stored = np.ascontiguousarray(np.rot90(to_u8(scene(1200, 1600, seed=1)), 1))
     Image.fromarray(stored).save(out / "01_jpeg_exif6.jpg", quality=92, exif=exif.tobytes())
 
-    icc = DISPLAY_P3.read_bytes() if DISPLAY_P3.exists() else None
-    if icc is None:
-        print(f"warning: {DISPLAY_P3} not found, 02_png16_p3.png has no profile", file=sys.stderr)
+    # Without macOS's profile the image is still tagged, so the ICC tests have
+    # something to carry through, but the P3 conversion isn't exercised.
+    if DISPLAY_P3.exists():
+        icc = DISPLAY_P3.read_bytes()
+    else:
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        print(f"warning: {DISPLAY_P3} not found, 02_png16_p3.png is tagged sRGB instead", file=sys.stderr)
     write_png(out / "02_png16_p3.png", to_u16(scene(1500, 1000, seed=2)), icc=icc)
 
     w, h = 1024, 768

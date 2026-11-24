@@ -12,9 +12,14 @@ endif()
 
 option(BGREMOVE_BUILD_TESTS "Build the unit tests" ON)
 option(BGREMOVE_FUZZ "Build the libFuzzer targets (on macOS this needs Homebrew llvm)" OFF)
-# For Phase 4 on the GPU machine. Nothing uses them yet.
+# The GPU providers are compiled in only when asked for. They need an ONNX
+# Runtime built with them, such as Microsoft's GPU release.
 option(BGREMOVE_ENABLE_CUDA "Enable the ONNX Runtime CUDA execution provider" OFF)
 option(BGREMOVE_ENABLE_TENSORRT "Enable the ONNX Runtime TensorRT execution provider" OFF)
+set(ONNXRUNTIME_ROOT "" CACHE PATH "An unpacked ONNX Runtime release (include/, lib/); empty means pkg-config")
+set(TENSORRT_ROOT "" CACHE PATH "An unpacked TensorRT release, added to the runtime search path")
+set(BGREMOVE_MODEL_URL "https://github.com/josephHelfenbein/bg-removal/releases/download/models-v1"
+    CACHE STRING "Where download-model fetches the model files from (URL/FILE)")
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
@@ -22,17 +27,50 @@ pkg_check_modules(SPNG REQUIRED IMPORTED_TARGET spng)
 pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp libwebpmux)
 pkg_check_modules(TIFF REQUIRED IMPORTED_TARGET libtiff-4)
 pkg_check_modules(LCMS2 REQUIRED IMPORTED_TARGET lcms2)
-pkg_check_modules(ONNXRUNTIME REQUIRED IMPORTED_TARGET libonnxruntime)
+pkg_check_modules(ZLIBNG REQUIRED IMPORTED_TARGET zlib-ng)
+# Only the bgremove executable links libcurl, for download-model.
+pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 find_package(Threads REQUIRED)
+
+if(ONNXRUNTIME_ROOT)
+  # The release's own .pc and CMake files point at paths it doesn't ship.
+  find_library(ONNXRUNTIME_LIBRARY onnxruntime PATHS ${ONNXRUNTIME_ROOT}/lib NO_DEFAULT_PATH REQUIRED)
+  add_library(onnxruntime SHARED IMPORTED)
+  set_target_properties(onnxruntime PROPERTIES
+    IMPORTED_LOCATION ${ONNXRUNTIME_LIBRARY}
+    INTERFACE_INCLUDE_DIRECTORIES ${ONNXRUNTIME_ROOT}/include)
+  set(BGREMOVE_ORT onnxruntime)
+else()
+  pkg_check_modules(ONNXRUNTIME REQUIRED IMPORTED_TARGET libonnxruntime)
+  set(BGREMOVE_ORT PkgConfig::ONNXRUNTIME)
+endif()
+
+# ONNX Runtime dlopens its TensorRT provider, which has no search path of its
+# own for libnvinfer and libnvonnxparser. The executable's DT_RPATH covers
+# them (DT_RUNPATH wouldn't). In the build tree that's TENSORRT_ROOT;
+# installed, it's ../lib, which holds ONNX Runtime, and TensorRT comes from
+# the system's library path.
+include(GNUInstallDirs)
+if(BGREMOVE_ENABLE_TENSORRT)
+  add_link_options(-Wl,--disable-new-dtags)
+  if(TENSORRT_ROOT)
+    list(APPEND CMAKE_BUILD_RPATH ${TENSORRT_ROOT}/lib)
+  endif()
+endif()
+set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 
 # The tuned settings and the model hash are baked in at build time.
 # Reconfigure when either file changes.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              ${CMAKE_SOURCE_DIR}/params/params.json ${CMAKE_SOURCE_DIR}/tools/MODEL.lock)
 file(READ ${CMAKE_SOURCE_DIR}/params/params.json BGREMOVE_PARAMS_JSON)
-file(STRINGS ${CMAKE_SOURCE_DIR}/tools/MODEL.lock lock_lines REGEX "^onnx_(file|sha256) *=")
+file(STRINGS ${CMAKE_SOURCE_DIR}/tools/MODEL.lock lock_lines REGEX "^(lite_)?onnx_(fp16_)?(file|sha256) *=")
+foreach(name onnx_file onnx_sha256 onnx_fp16_file onnx_fp16_sha256)
+  set(${name} "")
+  set(lite_${name} "")
+endforeach()
 foreach(line IN LISTS lock_lines)
-  if(line MATCHES "^(onnx_[a-z0-9]+) *= *([^ ]+)")
+  if(line MATCHES "^([a-z0-9_]+) *= *([^ ]+)")
     set(${CMAKE_MATCH_1} ${CMAKE_MATCH_2})
   endif()
 endforeach()
@@ -40,7 +78,6 @@ if(NOT onnx_file OR NOT onnx_sha256)
   message(FATAL_ERROR "tools/MODEL.lock has no onnx_file / onnx_sha256; run tools/export_onnx.py")
 endif()
 set(BGREMOVE_MODEL_FILE ${onnx_file})
-set(BGREMOVE_MODEL_SHA256 ${onnx_sha256})
 configure_file(src/embedded.hpp.in ${CMAKE_BINARY_DIR}/generated/embedded.hpp @ONLY)
 
 set(BGREMOVE_WARNINGS -Wall -Wextra -Wpedantic)
@@ -56,6 +93,7 @@ set(BGREMOVE_IO_SOURCES
 )
 set(BGREMOVE_CORE_SOURCES
   ${BGREMOVE_IO_SOURCES}
+  src/infer/gpu.cpp
   src/infer/postprocess.cpp
   src/infer/preprocess.cpp
   src/infer/session.cpp
@@ -68,7 +106,7 @@ set(BGREMOVE_CORE_SOURCES
   src/version.cpp
 )
 set(BGREMOVE_IO_LIBS PkgConfig::TURBOJPEG PkgConfig::SPNG PkgConfig::WEBP PkgConfig::TIFF
-    PkgConfig::LCMS2 Threads::Threads)
+    PkgConfig::LCMS2 PkgConfig::ZLIBNG Threads::Threads)
 
 add_library(bgremove_core STATIC ${BGREMOVE_CORE_SOURCES})
 target_include_directories(bgremove_core
@@ -77,11 +115,29 @@ target_include_directories(bgremove_core
 # No FMA contraction, so float results match the NumPy reference bit for bit.
 target_compile_options(bgremove_core PRIVATE ${BGREMOVE_WARNINGS} -ffp-contract=off)
 target_compile_definitions(bgremove_core PRIVATE BGREMOVE_VERSION="${PROJECT_VERSION}")
-target_link_libraries(bgremove_core PUBLIC ${BGREMOVE_IO_LIBS} PkgConfig::ONNXRUNTIME)
+# Public so the tests know which providers to run on.
+target_compile_definitions(bgremove_core PUBLIC
+  $<$<BOOL:${BGREMOVE_ENABLE_CUDA}>:BGREMOVE_HAVE_CUDA>
+  $<$<BOOL:${BGREMOVE_ENABLE_TENSORRT}>:BGREMOVE_HAVE_TENSORRT>)
+target_link_libraries(bgremove_core PUBLIC ${BGREMOVE_IO_LIBS} ${BGREMOVE_ORT} ${CMAKE_DL_LIBS})
 
-add_executable(bgremove src/cli/main.cpp src/cli/args.cpp)
-target_include_directories(bgremove PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(bgremove PRIVATE bgremove_core)
+add_executable(bgremove src/cli/main.cpp src/cli/args.cpp src/cli/batch.cpp src/cli/download.cpp)
+target_include_directories(bgremove PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(bgremove PRIVATE bgremove_core PkgConfig::CURL)
+target_compile_definitions(bgremove PRIVATE BGREMOVE_VERSION="${PROJECT_VERSION}")
+
+# cmake --install: the binary, and with ONNXRUNTIME_ROOT the ONNX Runtime
+# libraries it was built against, providers included (ONNX Runtime loads them
+# from its own folder). CUDA, cuDNN and TensorRT stay the system's.
+install(TARGETS bgremove RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(ONNXRUNTIME_ROOT)
+  file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so)
+  install(FILES ${ort_libs} DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME onnxruntime-LICENSE.txt)
+  install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}
+          RENAME onnxruntime-ThirdPartyNotices.txt)
+endif()
+install(FILES README.md THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 target_compile_options(bgremove PRIVATE ${BGREMOVE_WARNINGS})
 
 if(BGREMOVE_BUILD_TESTS)
@@ -92,6 +148,14 @@ if(BGREMOVE_BUILD_TESTS)
   set(BGREMOVE_PYTHON ${CMAKE_SOURCE_DIR}/.venv/bin/python CACHE FILEPATH "Python with tools/requirements.txt")
   set(BGREMOVE_TEST_MODEL ${CMAKE_SOURCE_DIR}/work/models/${BGREMOVE_MODEL_FILE}
       CACHE FILEPATH "ONNX model for the inference tests")
+  # The FP16 copy for the CUDA FP16 test; -DBGREMOVE_TEST_MODEL_FP16=... to override.
+  if(NOT DEFINED BGREMOVE_TEST_MODEL_FP16 AND onnx_fp16_file)
+    set(BGREMOVE_TEST_MODEL_FP16 ${CMAKE_SOURCE_DIR}/work/models/${onnx_fp16_file})
+  endif()
+  # The lite model, which the download tests serve over loopback because it's small.
+  if(NOT DEFINED BGREMOVE_TEST_MODEL_LITE AND lite_onnx_file)
+    set(BGREMOVE_TEST_MODEL_LITE ${CMAKE_SOURCE_DIR}/work/models/${lite_onnx_file})
+  endif()
   set(golden_dir ${CMAKE_BINARY_DIR}/golden)
   set(have_model FALSE)
   if(EXISTS ${BGREMOVE_TEST_MODEL})
@@ -120,6 +184,8 @@ if(BGREMOVE_BUILD_TESTS)
     target_compile_definitions(${name} PRIVATE
       BGREMOVE_GOLDEN_DIR="${golden_dir}"
       BGREMOVE_TEST_MODEL="${BGREMOVE_TEST_MODEL}"
+      BGREMOVE_TEST_MODEL_FP16="${BGREMOVE_TEST_MODEL_FP16}"
+      BGREMOVE_TEST_MODEL_LITE="${BGREMOVE_TEST_MODEL_LITE}"
       BGREMOVE_EXE="$<TARGET_FILE:bgremove>")
     add_dependencies(${name} bgremove)
     gtest_discover_tests(${name} PROPERTIES FIXTURES_REQUIRED golden)
@@ -129,6 +195,7 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_cli.cpp
     tests/test_compose.cpp
     tests/test_decode.cpp
+    tests/test_download.cpp
     tests/test_encode.cpp
     tests/test_metadata.cpp
     tests/test_params.cpp

@@ -24,89 +24,119 @@ std::vector<int> border_table(int len, int k) {
   return t;
 }
 
-}  // namespace
+// The k x k box sums of a w x h grid of C-channel values, with cv2.blur's
+// anchor and border rule, in float64. load(y, x, v) puts the C values of
+// pixel (x, y) in v; emit(y, x, sum) gets the C sums of the box at (x, y).
+//
+// Each thread takes a range of columns, slides a sum down k rows for every
+// column it touches and sums across those, so the float64 sums stay in cache.
+// Down then across matches cv2.blur slightly more often than the other way
+// round. The sum across restarts every kColumnBlock columns and threads get
+// whole blocks, so the rounding doesn't depend on the thread count.
+constexpr int kColumnBlock = 256;
 
-void box_blur(const float* in, int w, int h, int channels, int k, float* out, int threads) {
+template <int C, class Load, class Emit>
+void box_sums(int w, int h, int k, int threads, Load load, Emit emit) {
   const std::vector<int> xs = border_table(w, k), ys = border_table(h, k);
-  const size_t row = size_t(w) * channels;
-  std::vector<double> sums(size_t(h) * row);
-
-  // Horizontal sums.
-  parallel_for(0, h, threads, [&](int lo, int hi) {
-    std::vector<double> acc(channels);
-    for (int y = lo; y < hi; ++y) {
-      const float* src = in + size_t(y) * row;
-      double* dst = &sums[size_t(y) * row];
-      std::fill(acc.begin(), acc.end(), 0.0);
-      for (int i = 0; i < k; ++i) {
-        for (int c = 0; c < channels; ++c) acc[c] += src[size_t(xs[i]) * channels + c];
+  const int blocks = (w + kColumnBlock - 1) / kColumnBlock;
+  parallel_for(0, blocks, threads, [&](int b0, int b1) {
+    const int lo = b0 * kColumnBlock, hi = std::min(w, b1 * kColumnBlock);
+    const int n = hi - lo + k - 1;  // table positions lo .. hi + k - 2
+    std::vector<double> V(size_t(n) * C, 0.0);
+    auto update = [&](int y, double sign) {
+      float v[C];
+      for (int j = 0; j < n; ++j) {
+        load(y, xs[lo + j], v);
+        for (int c = 0; c < C; ++c) V[size_t(j) * C + c] += sign * v[c];
       }
-      for (int x = 0; x < w; ++x) {
-        if (x > 0) {
-          for (int c = 0; c < channels; ++c) {
-            acc[c] += src[size_t(xs[x + k - 1]) * channels + c] - src[size_t(xs[x - 1]) * channels + c];
-          }
-        }
-        for (int c = 0; c < channels; ++c) dst[size_t(x) * channels + c] = acc[c];
-      }
-    }
-  });
-
-  // Vertical sums of those, scaled.
-  const double scale = 1.0 / (double(k) * k);
-  parallel_for(0, int(row), threads, [&](int lo, int hi) {
-    const int n = hi - lo;
-    std::vector<double> acc(n, 0.0);
-    for (int i = 0; i < k; ++i) {
-      const double* s = &sums[size_t(ys[i]) * row + lo];
-      for (int j = 0; j < n; ++j) acc[j] += s[j];
-    }
+    };
+    for (int i = 0; i < k; ++i) update(ys[i], 1.0);
     for (int y = 0; y < h; ++y) {
       if (y > 0) {
-        const double* add = &sums[size_t(ys[y + k - 1]) * row + lo];
-        const double* sub = &sums[size_t(ys[y - 1]) * row + lo];
-        for (int j = 0; j < n; ++j) acc[j] += add[j] - sub[j];
+        update(ys[y + k - 1], 1.0);
+        update(ys[y - 1], -1.0);
       }
-      float* dst = out + size_t(y) * row + lo;
-      for (int j = 0; j < n; ++j) dst[j] = float(acc[j] * scale);
+      double acc[C] = {};
+      for (int x = lo; x < hi; ++x) {
+        if (x % kColumnBlock == 0) {
+          for (int c = 0; c < C; ++c) acc[c] = 0.0;
+          for (int j = 0; j < k; ++j) {
+            for (int c = 0; c < C; ++c) acc[c] += V[size_t(x - lo + j) * C + c];
+          }
+        } else {
+          const double* add = &V[size_t(x - lo + k - 1) * C];
+          const double* sub = &V[size_t(x - lo - 1) * C];
+          for (int c = 0; c < C; ++c) acc[c] += add[c] - sub[c];
+        }
+        emit(y, x, acc);
+      }
     }
   });
 }
 
-void blur_fusion(const float* image, const float* alpha, int w, int h, int k1, int k2, float* F, int threads) {
-  const size_t px = size_t(w) * h, n = px * 3;
-  std::vector<float> blurred_alpha(px), FA(n), BA(n), blurred_F(n), blurred_B(n), B(n);
+template <int C>
+void box_blur_c(const float* in, int w, int h, int k, float* out, int threads) {
+  const double scale = 1.0 / (double(k) * k);
+  const size_t row = size_t(w) * C;
+  box_sums<C>(
+      w, h, k, threads,
+      [&](int y, int x, float* v) {
+        for (int c = 0; c < C; ++c) v[c] = in[size_t(y) * row + size_t(x) * C + c];
+      },
+      [&](int y, int x, const double* sum) {
+        for (int c = 0; c < C; ++c) out[size_t(y) * row + size_t(x) * C + c] = float(sum[c] * scale);
+      });
+}
+
+}  // namespace
+
+void box_blur(const float* in, int w, int h, int channels, int k, float* out, int threads) {
+  if (channels == 1) box_blur_c<1>(in, w, h, k, out, threads);
+  else box_blur_c<3>(in, w, h, k, out, threads);
+}
+
+void blur_fusion(const float* image, const float* alpha, int w, int h, int k1, int k2, float* F, int threads,
+                 BlurFusionScratch* scratch) {
+  const size_t n = size_t(w) * h * 3;
+  BlurFusionScratch local;
+  BlurFusionScratch& s = scratch ? *scratch : local;
+  s.F1.resize(n);
+  s.B1.resize(n);
 
   // One pass, in float32 in the same order as the NumPy code:
   //   blurred_F = blur(F * a) / (blur(a) + 1e-5)
   //   blurred_B = blur(B * (1 - a)) / ((1 - blur(a)) + 1e-5)
   //   F = clip(blurred_F + a * (image - a * blurred_F - (1 - a) * blurred_B), 0, 1)
-  auto pass = [&](const float* f_in, const float* b_in, int k, float* f_out) {
-    box_blur(alpha, w, h, 1, k, blurred_alpha.data(), threads);
-    for (size_t p = 0; p < px; ++p) {
-      for (size_t i = p * 3; i < p * 3 + 3; ++i) {
-        FA[i] = f_in[i] * alpha[p];
-        BA[i] = b_in[i] * (1.0f - alpha[p]);
-      }
-    }
-    box_blur(FA.data(), w, h, 3, k, blurred_F.data(), threads);
-    box_blur(BA.data(), w, h, 3, k, blurred_B.data(), threads);
-    parallel_for(0, int(px), threads, [&](int lo, int hi) {
-      for (size_t p = size_t(lo); p < size_t(hi); ++p) {
-        const float a = alpha[p], ba = blurred_alpha[p];
-        for (size_t i = p * 3; i < p * 3 + 3; ++i) {
-          const float bf = blurred_F[i] / (ba + 1e-5f);
-          const float bb = blurred_B[i] / ((1.0f - ba) + 1e-5f);
-          blurred_B[i] = bb;  // the second pass starts from this
-          const float v = bf + a * ((image[i] - a * bf) - (1.0f - a) * bb);
-          f_out[i] = std::clamp(v, 0.0f, 1.0f);
-        }
-      }
-    });
+  // The three blurs are one box sum over seven channels (a, F * a, B * (1 - a)),
+  // and F is worked out as each box comes out, so none of the blurred images
+  // is stored. blurred_B is kept when the next pass needs it as its B.
+  auto pass = [&](const float* f_in, const float* b_in, int k, float* f_out, float* b_out) {
+    const double scale = 1.0 / (double(k) * k);
+    box_sums<7>(
+        w, h, k, threads,
+        [&](int y, int x, float* v) {
+          const size_t p = size_t(y) * w + x;
+          const float a = alpha[p];
+          v[0] = a;
+          for (int c = 0; c < 3; ++c) {
+            v[1 + c] = f_in[p * 3 + c] * a;
+            v[4 + c] = b_in[p * 3 + c] * (1.0f - a);
+          }
+        },
+        [&](int y, int x, const double* sum) {
+          const size_t p = size_t(y) * w + x;
+          const float a = alpha[p], ba = float(sum[0] * scale);
+          for (int c = 0; c < 3; ++c) {
+            const float bf = float(sum[1 + c] * scale) / (ba + 1e-5f);
+            const float bb = float(sum[4 + c] * scale) / ((1.0f - ba) + 1e-5f);
+            if (b_out) b_out[p * 3 + c] = bb;
+            const float v = bf + a * ((image[p * 3 + c] - a * bf) - (1.0f - a) * bb);
+            f_out[p * 3 + c] = std::clamp(v, 0.0f, 1.0f);
+          }
+        });
   };
-  pass(image, image, k1, F);
-  B.swap(blurred_B);
-  pass(F, B.data(), k2, F);
+  pass(image, image, k1, s.F1.data(), s.B1.data());
+  pass(s.F1.data(), s.B1.data(), k2, F, nullptr);
 }
 
 }  // namespace bgremove

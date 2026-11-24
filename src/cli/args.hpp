@@ -6,11 +6,14 @@
 
 namespace bgremove::cli {
 
-enum class Action { Run, Help, Version };
+enum class Action { Run, Help, Version, DownloadModel };
 
 struct Args {
   Action action = Action::Run;
   Options options;
+  bool batch = false;  // INPUT is a folder and OUTPUT the folder to write to
+  bool recursive = false;  // batch mode takes subfolders too
+  std::string download;  // the model download-model fetches
   std::string params_file;  // empty means the built-in settings
   int png_level = -1;       // -1 means whatever the params say
   bool timings = false;

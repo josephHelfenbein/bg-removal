@@ -1,6 +1,14 @@
 #pragma once
 
+#include <vector>
+
 namespace bgremove {
+
+// The first pass's F and blurred B, kept from one strip to the next so a whole
+// image doesn't allocate and zero them for every strip.
+struct BlurFusionScratch {
+  std::vector<float> F1, B1;
+};
 
 // cv2.blur(in, (k, k)): the mean over a k x k box with its anchor at k / 2
 // (so an even box reaches one pixel further up and left), BORDER_REFLECT_101
@@ -13,6 +21,7 @@ void box_blur(const float* in, int w, int h, int channels, int k, float* out, in
 // one with k2 on the result. `image` is h rows of w RGB floats in [0, 1],
 // `alpha` h rows of w floats; F gets the estimated foreground, same layout as
 // `image`.
-void blur_fusion(const float* image, const float* alpha, int w, int h, int k1, int k2, float* F, int threads);
+void blur_fusion(const float* image, const float* alpha, int w, int h, int k1, int k2, float* F, int threads,
+                 BlurFusionScratch* scratch = nullptr);
 
 }  // namespace bgremove

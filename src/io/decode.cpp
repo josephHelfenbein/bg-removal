@@ -362,12 +362,20 @@ Image decode_tiff(const uint8_t* d, size_t n, const DecodeOptions& options, int*
   const int planes = planar == PLANARCONFIG_SEPARATE ? wanted : 1;
   const int stride = planar == PLANARCONFIG_SEPARATE ? 1 : spp;
   const int per_plane = planar == PLANARCONFIG_SEPARATE ? 1 : wanted;
+  // The tile or scanline buffer is sized from header fields the megapixel
+  // limit doesn't cover (samples per pixel, tile size), so a 1 KB file could
+  // otherwise ask for gigabytes. A real one is at most a few times the image.
+  const uint64_t max_buffer = std::max<uint64_t>(2 * uint64_t(img.pixels.size()), uint64_t(64) << 20);
+  auto check_buffer = [&](uint64_t bytes) {
+    if (bytes == 0 || bytes > max_buffer) bad_input("corrupt TIFF: tile or scanline is too large for the image");
+  };
 
   if (TIFFIsTiled(tif)) {
     uint32_t tw = 0, th = 0;
     TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tw);
     TIFFGetField(tif, TIFFTAG_TILELENGTH, &th);
     if (tw == 0 || th == 0) bad_input("corrupt TIFF: bad tile size");
+    check_buffer(TIFFTileSize64(tif));
     std::vector<uint8_t> tile(size_t(TIFFTileSize64(tif)));
     const size_t tile_row = size_t(tw) * size_t(stride) * (bps / 8);
     if (tile.size() < tile_row * th) bad_input("corrupt TIFF: bad tile size");
@@ -383,6 +391,7 @@ Image decode_tiff(const uint8_t* d, size_t n, const DecodeOptions& options, int*
       }
     }
   } else {
+    check_buffer(TIFFScanlineSize64(tif));
     std::vector<uint8_t> line(size_t(TIFFScanlineSize64(tif)));
     if (line.size() < size_t(w) * size_t(stride) * (bps / 8)) bad_input("corrupt TIFF: bad scanline size");
     for (int s = 0; s < planes; ++s) {

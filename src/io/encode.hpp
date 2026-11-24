@@ -19,12 +19,14 @@ struct OutputSpec {
   std::vector<uint8_t> icc;
   std::vector<uint8_t> exif;  // written as is; TIFF output leaves it out
   int level = 2;    // zlib level for PNG and TIFF, lossless preset (0-9) for WebP
+  int threads = 0;  // for compressing PNG and TIFF; 0 means all cores
 };
 
 // Takes the output a row at a time: interleaved samples, 16-bit ones
 // host-endian. The file is written to `path`.partial and only renamed into
 // place by finish(); a writer destroyed before that removes the partial file.
-// PNG and TIFF stream to disk. WebP has no streaming encoder, so it keeps the
+// PNG and TIFF stream to disk, compressing a batch of rows at a time on
+// several threads. WebP has no streaming encoder, so it keeps the
 // image until finish(); it's 8-bit only, and gray input is written as RGB.
 class ImageWriter {
  public:

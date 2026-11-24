@@ -2,19 +2,166 @@
 
 A command-line tool that removes the background from photos on your own machine. It
 runs BiRefNet at 1024x1024, then rebuilds the alpha and edge colors at full resolution
-with a fast guided filter and blur-fusion foreground estimation. Nothing gets uploaded.
+with a fast guided filter and blur-fusion foreground estimation. Nothing gets uploaded,
+and nothing uses the network except `bgremove download-model`.
 
-Phase 1 built the Python reference implementation, the evaluation and tuning scripts,
-and the ONNX export. Phase 2 added the C++ pipeline on ONNX Runtime's CPU provider:
-decoding (JPEG, PNG, WebP, TIFF), the model, and PNG output. Phase 3 added the
-refinement in C++ (the fast guided filter and blur-fusion foreground colors), 16-bit
-output, WebP and TIFF output, and `--mask-only`.
+It reads JPEG, PNG, WebP and TIFF up to 64 MP and writes PNG, lossless WebP or TIFF with
+straight alpha, at the input's size and bit depth, keeping the ICC profile and EXIF
+(with the orientation applied). On an RTX 4070 a 12 MP photo takes about 0.6 s once the
+model is loaded; on a 6-core Ryzen 5 3600, about 11 s.
 
-## Setup (macOS, Apple Silicon)
+## Install (Linux, from the release tarball)
+
+The tarball holds `bin/bgremove` and the ONNX Runtime 1.32 libraries it needs. It's
+built on Arch Linux, so it wants a system that new. The rest comes from the system:
+
+```sh
+sudo pacman -S --needed libjpeg-turbo libspng libwebp libtiff lcms2 zlib-ng curl
+tar xzf bgremove-0.1.0-linux-x86_64.tar.gz
+export PATH=$PWD/bgremove-0.1.0-linux-x86_64/bin:$PATH
+bgremove --version
+```
+
+That's enough to run on the CPU. For the GPU you also need the NVIDIA driver, CUDA 13
+and cuDNN 9 (`sudo pacman -S cuda cudnn`) and, for TensorRT, NVIDIA's TensorRT
+10.14.1.48 for CUDA 13.0 (see [Building from source](#arch-linux-nvidia-gpu) for where
+to get it) with its `lib` folder on the library path:
+
+```sh
+export LD_LIBRARY_PATH=$HOME/.local/opt/TensorRT-10.14.1.48/lib:$LD_LIBRARY_PATH
+```
+
+Without TensorRT, `--device auto` uses CUDA; without CUDA, the CPU. `tools/package_linux.sh`
+builds the tarball (see below).
+
+## Getting the model
+
+```sh
+bgremove download-model                  # BiRefNet general, 929 MB
+bgremove download-model lite             # BiRefNet lite, 181 MB, for --model lite
+bgremove download-model --precision fp16 # the FP16 copy CUDA uses for --precision fp16
+```
+
+The files go into `$XDG_CACHE_HOME/bgremove/models` (`~/.cache/bgremove/models` if that
+isn't set; `~/Library/Caches/bgremove/models` on macOS), and their SHA-256 has to match
+`tools/MODEL.lock`, which is built into the binary. A file with the wrong hash is
+deleted, never kept, and a cached model with the wrong hash is refused (exit 4) until
+`download-model` fetches it again. An interrupted download resumes from where it
+stopped. `--model PATH` uses any `.onnx` file instead and skips the check.
+
+## Using it
+
+```sh
+bgremove photo.jpg                       # writes photo_nobg.png next to it
+bgremove photo.jpg -o out.webp           # the format follows the extension
+bgremove scan.tif --format tiff --depth 16
+bgremove photo.jpg --mask-only -o mask.png
+bgremove photo.jpg --no-refine --timings
+bgremove photo.jpg --device cuda --precision fp16
+bgremove photos/ -o cutouts/             # every image in photos/, one model session
+bgremove photos/ -o cutouts/ --recursive # and its subfolders, mirrored in cutouts/
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-o, --output FILE\|DIR` | `NAME_nobg.EXT` next to the input | the output file, or the output folder in batch mode |
+| `--format png\|webp\|tiff` | from OUTPUT's extension, else png | output container |
+| `--depth 8\|16` | the input's (8 for WebP) | output bit depth; 16 with WebP is an error |
+| `--device auto\|cpu\|cuda\|tensorrt\|dml` | auto | where the model runs; auto tries TensorRT, CUDA, DirectML, then the CPU |
+| `--precision fp32\|fp16` | fp32 | model precision on the GPU |
+| `--model general\|lite\|PATH` | general | a cached model, or an `.onnx` file |
+| `--mask-only` | off | write just the alpha as a one-channel image |
+| `--no-refine` | off | plain upsampled alpha and source colors |
+| `--params FILE` | built in | refinement settings, params.json style; missing keys keep the built-in values |
+| `--threads N` | all cores | threads for refinement, compression and the CPU provider |
+| `--png-level 0-9` | 2 | zlib level for PNG and TIFF, lossless preset for WebP |
+| `--max-megapixels N` | 64 | refuse larger images before decoding them |
+| `--recursive` | off | in batch mode, take subfolders too |
+| `--overwrite` | off | replace outputs that exist; otherwise they're skipped |
+| `--timings` | off | stage times, peak RAM and GPU memory as JSON on stderr |
+| `-h, --help`, `--version` | | |
+
+WebP output is 8-bit only and turns gray images into RGB. PNG and TIFF keep gray as
+gray+alpha. TIFF output has no EXIF.
+
+`--device auto` says on stderr which provider it picked and how many of the model's
+nodes each provider got. Asking for a provider that isn't there exits with 4, and
+DirectML only exists on Windows. `--precision fp16` uses TensorRT's FP16 mode, or on
+CUDA the FP16 copy of the model; FP32 on the GPU really is FP32 (TF32 is off). With
+`--model PATH`, CUDA in FP16 uses PATH's FP16 copy, `NAME_fp16.onnx` next to it, which
+`tools/convert_fp16.py` makes.
+
+TensorRT builds an engine for the model the first time, which takes two to four
+minutes and up to 10 GB of RAM, and keeps it in `tensorrt/` in the model cache folder.
+Its file name has the model's hash, the TensorRT version, the GPU and the precision in
+it, so a change to any of them builds a new one. Delete the folder to start over.
+
+A folder as INPUT is batch mode. Every `.jpg`, `.jpeg`, `.png`, `.webp`, `.tif` and
+`.tiff` file in it goes through one model session, and the next image is decoded while
+the current one is on the model. Outputs are `NAME_nobg.EXT` in the `-o` folder, which
+can't be the input folder or inside it. A file that fails is reported and the rest
+carry on; at the end comes a line like `9 written, 1 skipped, 1 failed, of 11`.
+
+The exit codes are the spec's:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done, or skipped because the output exists (in batch mode: every file) |
+| 1 | batch mode: at least one file failed |
+| 2 | bad arguments |
+| 3 | unsupported, corrupt or oversized input |
+| 4 | model missing, wrong hash, download failed, or the execution provider failed |
+| 5 | output couldn't be written |
+
+## Building from source
+
+### Arch Linux, NVIDIA GPU
+
+These are the versions it was built and tested with, on an RTX 4070 with driver
+620.73.04:
+
+| Package | Version | From |
+| --- | --- | --- |
+| `cmake`, `ninja`, `pkgconf` | 4.5.1, 1.13.2, 3.0.11 | pacman |
+| `libjpeg-turbo`, `libspng`, `libwebp`, `libtiff` | 3.2.1, 0.7.4, 1.6.0, 4.7.2 | pacman |
+| `lcms2`, `zlib-ng`, `gtest` | 2.20, 2.3.3, 1.18.0 | pacman |
+| `curl` (libcurl) | 8.23.0 | pacman |
+| `cuda`, `cudnn` | 13.5.0, 9.28.1.4 | pacman |
+| `gcc`, `clang` | 16.2.1, 23.1.5 | pacman |
+| ONNX Runtime | 1.32.0, `onnxruntime-linux-x64-gpu_cuda13-1.32.0.tgz` | GitHub release |
+| TensorRT | 10.14.1.48, `TensorRT-10.14.1.48.Linux.x86_64-gnu.cuda-13.0.tar.gz` | NVIDIA |
+| Python | 3.12.13 | `uv python install 3.12` |
+
+```sh
+sudo pacman -S --needed cmake ninja pkgconf libjpeg-turbo libspng libwebp libtiff lcms2 \
+                        zlib-ng curl gtest cuda cudnn
+mkdir -p ~/.local/opt && cd ~/.local/opt
+curl -LO https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-gpu_cuda13-1.32.0.tgz
+tar xzf onnxruntime-linux-x64-gpu_cuda13-1.32.0.tgz
+curl -LO https://developer.download.nvidia.com/compute/machine-learning/tensorrt/10.14.1/tars/TensorRT-10.14.1.48.Linux.x86_64-gnu.cuda-13.0.tar.gz
+tar xzf TensorRT-10.14.1.48.Linux.x86_64-gnu.cuda-13.0.tar.gz
+cd -
+uv python install 3.12
+$(uv python find 3.12) -m venv .venv
+.venv/bin/pip install -r tools/requirements.txt
+```
+
+Arch's own `onnxruntime-cuda` is 1.29 and has no TensorRT provider, so ONNX Runtime
+comes from Microsoft's CUDA 13 release, unpacked outside the repo. That release's
+TensorRT provider links `libnvinfer.so.10`, and it was built against TensorRT
+10.14.1.48; the AUR's `tensorrt` package is TensorRT 11, so TensorRT comes from
+NVIDIA's tarball instead (7 GB, 9 GB unpacked). The two tarballs above have SHA-256
+`f7f4bdaa2db5edd0652e9c205f2cba18317f74af3bf2fdeefa34b5af160f10f0` and
+`c74af67db57f1a0d7e66bb01ab93f1ecda5facac491ca76e680d832f1e035ce6`. Python 3.12 isn't in
+pacman any more and the AUR's `python312` needs building, so the venv uses uv's
+prebuilt 3.12; on Linux the default PyPI torch wheel is the CUDA build, but the Python
+tools only run it on the CPU.
+
+### macOS, Apple Silicon
 
 ```sh
 brew install cmake ninja pkgconf jpeg-turbo libspng webp libtiff little-cms2 \
-             zlib-ng-compat onnxruntime googletest python@3.12
+             zlib-ng-compat onnxruntime googletest curl python@3.12
 
 /opt/homebrew/bin/python3.12 -m venv .venv
 .venv/bin/pip install -r tools/requirements.txt
@@ -22,26 +169,39 @@ brew install cmake ninja pkgconf jpeg-turbo libspng webp libtiff little-cms2 \
 
 A few Homebrew names differ from what you might expect. libjpeg-turbo is `jpeg-turbo`,
 and pkg-config is now `pkgconf`, though `pkg-config` still works as an alias.
-`zlib-ng-compat` is installed but nothing links it yet, because Homebrew's libspng is
-built against the system zlib.
+PNG and TIFF output now use zlib-ng's own API (pkg-config `zlib-ng`), not the
+`zlib-ng-compat` copy of zlib, and `download-model` uses libcurl. Neither has been tried
+on macOS yet; Homebrew may need its `zlib-ng` formula as well.
 
-## C++ build
+### Building
 
 ```sh
 cmake -G Ninja -B build
 ninja -C build
-ctest --test-dir build
 ```
 
-Most of the tests compare against data from the Python reference. The first test ctest
-runs, `golden_data`, writes that data to `build/golden/` with `tools/make_golden.py`,
-which needs the venv. The inference tests (`bgremove_model_tests`) are only built when
-the exported model is at `work/models/birefnet_general_1024.onnx`, or wherever
-`-DBGREMOVE_TEST_MODEL=...` points. They take a few minutes on CPU.
+On the GPU machine, point CMake at the unpacked releases and turn the providers on:
 
-The fuzz targets are off by default. Apple's clang doesn't ship libFuzzer, so build
-them with Homebrew's llvm. Apple's linker can't link that compiler's objects, so this
-also needs `brew install lld`:
+```sh
+cmake -G Ninja -B build -DONNXRUNTIME_ROOT=$HOME/.local/opt/onnxruntime-linux-x64-gpu_cuda13-1.32.0 \
+      -DBGREMOVE_ENABLE_CUDA=ON -DBGREMOVE_ENABLE_TENSORRT=ON \
+      -DTENSORRT_ROOT=$HOME/.local/opt/TensorRT-10.14.1.48
+```
+
+Without `ONNXRUNTIME_ROOT`, ONNX Runtime is found with pkg-config (`libonnxruntime`), as
+on the Mac. The release's own `.pc` and CMake files point at paths it doesn't ship, so
+they aren't used. `TENSORRT_ROOT` goes into the binary's search path; CUDA and cuDNN
+come from the system. The binary opens NVML and TensorRT at run time, so a GPU build
+still starts, and runs on the CPU, on a machine without them.
+
+`-DBGREMOVE_MODEL_URL=...` sets where `download-model` fetches from (the default is
+this repo's `models-v1` release); `BGREMOVE_MODEL_URL` in the environment overrides it
+at run time, for a mirror or the tests.
+
+The fuzz targets are off by default. On Linux the system clang works
+(`-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`). Apple's clang doesn't ship
+libFuzzer, so on macOS build them with Homebrew's llvm. Apple's linker can't link that
+compiler's objects, so this also needs `brew install lld`:
 
 ```sh
 cmake -G Ninja -B build-fuzz -DBGREMOVE_FUZZ=ON -DBGREMOVE_BUILD_TESTS=OFF \
@@ -55,39 +215,43 @@ There's one target per decoder (`fuzz_jpeg`, `fuzz_png`, `fuzz_webp`, `fuzz_tiff
 one for the EXIF and JPEG marker parsing (`fuzz_exif`). The files in
 `build/golden/decode/` make a decent seed corpus.
 
-`BGREMOVE_ENABLE_CUDA` and `BGREMOVE_ENABLE_TENSORRT` exist but don't do anything yet.
-They're for Phase 4.
-
-## Running it
+### Running the tests
 
 ```sh
-build/bgremove photo.jpg                       # writes photo_nobg.png next to it
-build/bgremove photo.jpg -o out.webp           # the format follows the extension
-build/bgremove scan.tif --format tiff --depth 16
-build/bgremove photo.jpg --mask-only -o mask.png
-build/bgremove photo.jpg --no-refine --timings
+ctest --test-dir build              # the C++ tests, including the model tests
+.venv/bin/python -m pytest -q       # the Python reference's tests
 ```
 
-WebP output is 8-bit only and turns gray images into RGB. PNG and TIFF keep gray as
-gray+alpha. `--params FILE` takes a params.json-style file; any keys it leaves out keep
-their built-in values.
+Most of the C++ tests compare against data from the Python reference. The first test ctest
+runs, `golden_data`, writes that data to `build/golden/` with `tools/make_golden.py`,
+which needs the venv. The inference tests (`bgremove_model_tests`) are only built when
+the exported model is at `work/models/birefnet_general_1024.onnx`, or wherever
+`-DBGREMOVE_TEST_MODEL=...` points. They take a few minutes on CPU. In a GPU build the
+A0 and determinism tests run on every provider the build has; the first TensorRT run
+builds the engine, which takes a few minutes. The FP16 test also wants
+`work/models/birefnet_general_1024_fp16.onnx` (see below) and skips CUDA without it.
 
-The model is looked up at `~/Library/Caches/bgremove/models/birefnet_general_1024.onnx`
-(`$XDG_CACHE_HOME/bgremove/models` on Linux), and its SHA-256 has to match
-`tools/MODEL.lock`. There's no `download-model` command yet, so copy the file that
-`tools/export_onnx.py` wrote there, or skip the lookup and the hash check with
-`--model work/models/birefnet_general_1024.onnx`.
+With the models fetched by `download-model` instead of exported, point the build at
+them: `-DBGREMOVE_TEST_MODEL=$HOME/.cache/bgremove/models/birefnet_general_1024.onnx`,
+and likewise `BGREMOVE_TEST_MODEL_FP16` and `BGREMOVE_TEST_MODEL_LITE`. The download
+tests serve the lite model from a small HTTP server on 127.0.0.1 and skip without it.
+To check that nothing else needs the network, run them in a network namespace with
+only loopback:
 
-Run `bgremove --help` for the flags. An existing output is left alone unless you pass
-`--overwrite`. The exit codes are the spec's:
+```sh
+unshare -rn sh -c 'ip link set lo up; ctest --test-dir build'
+```
 
-| Code | Meaning |
-| --- | --- |
-| 0 | done, or skipped because the output exists |
-| 2 | bad arguments |
-| 3 | unsupported, corrupt or oversized input |
-| 4 | model missing, wrong hash, or ONNX Runtime failed |
-| 5 | output couldn't be written |
+### Packaging
+
+```sh
+tools/package_linux.sh ~/.local/opt/onnxruntime-linux-x64-gpu_cuda13-1.32.0 ~/.local/opt/TensorRT-10.14.1.48
+```
+
+builds a release tree in `build-release/`, installs it with `cmake --install`, and
+writes `work/release/bgremove-VERSION-linux-x86_64.tar.gz` and its SHA-256. The binary
+finds ONNX Runtime in the `lib` folder next to it. `THIRD_PARTY_NOTICES.md` (installed
+with it) has the licenses; no NVIDIA files are shipped.
 
 ## Python tools
 
@@ -103,6 +267,7 @@ python tools/make_synthetic.py work/synthetic   # five test images, one per inpu
 python tools/infer_ref.py work/synthetic        # A0 for each image, cached in work/a0_cache/
 python tools/refine_ref.py work/synthetic/* -o work/out
 python tools/export_onnx.py                     # work/models/birefnet_general_1024.onnx
+python tools/convert_fp16.py                    # work/models/birefnet_general_1024_fp16.onnx
 ```
 
 `infer_ref.py` accepts files, directories or manifest CSVs. It caches the model output
@@ -110,16 +275,27 @@ by the SHA-256 of each input file, so the later steps never run the model again.
 uses MPS when available; on the test images MPS agrees with CPU to about 1e-5.
 `refine_ref.py` takes `--no-refine`, `--foreground multilevel` and `--depth 16`.
 
-Two scripts check the C++ build against the Python reference:
+`convert_fp16.py` checks the FP32 file against `MODEL.lock` first, and records the FP16
+copy's hash there; `--check-only` hashes an existing copy against it. The conversion
+gives the same bytes every time.
+
+These scripts check the C++ build against the Python reference and the spec's targets:
 
 ```sh
-python tools/parity_cpp.py MANIFEST --exe build/bgremove --model work/models/birefnet_general_1024.onnx
-python tools/scale_test.py --exe build/bgremove --model work/models/birefnet_general_1024.onnx
+M=work/models/birefnet_general_1024.onnx
+python tools/parity_cpp.py MANIFEST --exe build/bgremove --model $M
+python tools/fp16_parity.py MANIFEST --exe build/bgremove --model $M
+python tools/scale_test.py --exe build/bgremove --model $M [--device tensorrt] [--precision fp16]
+python tools/scale_test.py --exe build/bgremove --model $M --device tensorrt --batch 10
 ```
 
 `parity_cpp.py` runs both implementations over a manifest and fails if any mean metric
-differs by more than 1%. `scale_test.py` times 1, 12 and 50 MP images, checks that the
-output size matches the input, and checks that peak memory stays under 8 GB.
+differs by more than 1%. `fp16_parity.py` runs the C++ build in FP32 and FP16 on
+TensorRT and CUDA and fails if FP16's MAD is more than 2% from FP32's. `scale_test.py`
+times 1, 12 and 50 MP images, checks that the output size matches the input, and checks
+that peak memory stays under 8 GB and GPU memory under 6 GB. With `--batch 10` it times
+ten different 12 MP images as one batch and one at a time, and fails if the median time
+per image on the batch's warm session is over 3 s on the GPU or 30 s on the CPU.
 `eval.py --predictions DIR` scores outputs that were already written, from either
 implementation.
 
@@ -174,6 +350,6 @@ params/params.json   refinement settings, embedded into the C++ build
 tests/               GoogleTest
 fuzz/                libFuzzer targets
 tools/               Python reference implementation and scripts
-tools/MODEL.lock     pinned model revision, its training sets, ONNX hash
+tools/MODEL.lock     pinned model revisions (general, lite), training sets, ONNX hashes
 docs/DECISIONS.md    choices the spec left open
 ```

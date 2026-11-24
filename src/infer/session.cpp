@@ -2,12 +2,16 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 
 #include "bgremove/error.hpp"
 #include "embedded.hpp"
+#include "infer/gpu.hpp"
 #include "infer/preprocess.hpp"
 #include "io/sha256.hpp"
 
@@ -23,7 +27,68 @@ std::string env(const char* name) {
   return v ? v : "";
 }
 
+// ORT's provider names, shortened for the log line.
+std::string short_ep_name(const std::string& ep) {
+  static const std::map<std::string, std::string> names = {{"TensorrtExecutionProvider", "TensorRT"},
+                                                           {"CUDAExecutionProvider", "CUDA"},
+                                                           {"CPUExecutionProvider", "CPU"},
+                                                           {"DmlExecutionProvider", "DirectML"}};
+  const auto it = names.find(ep);
+  return it == names.end() ? ep : it->second;
+}
+
+// "TensorRT 2 subgraphs (1712 nodes), CPU 3 nodes", in the order ORT reports them.
+std::string placement(const Ort::Session& session) {
+  struct Count {
+    size_t subgraphs = 0, nodes = 0;
+  };
+  std::vector<std::pair<std::string, Count>> counts;
+  for (const auto& subgraph : session.GetEpGraphAssignmentInfo()) {
+    const std::string ep = short_ep_name(subgraph.GetEpName());
+    auto it = std::find_if(counts.begin(), counts.end(), [&](const auto& c) { return c.first == ep; });
+    if (it == counts.end()) it = counts.insert(counts.end(), {ep, Count()});
+    it->second.subgraphs += 1;
+    it->second.nodes += subgraph.GetNodes().size();
+  }
+  std::string out;
+  for (const auto& [ep, c] : counts) {
+    if (!out.empty()) out += ", ";
+    // Kernel-based providers report one "subgraph" per node, so only the
+    // compiling ones (TensorRT) get a subgraph count.
+    if (ep == "TensorRT") {
+      out += ep + " " + std::to_string(c.subgraphs) + (c.subgraphs == 1 ? " subgraph (" : " subgraphs (") +
+             std::to_string(c.nodes) + " nodes)";
+    } else {
+      out += ep + " " + std::to_string(c.nodes) + " nodes";
+    }
+  }
+  return out;
+}
+
+// File names in the engine cache change with everything that makes an old
+// engine wrong: the model, the TensorRT version, the GPU and the precision.
+std::string engine_cache_prefix(const std::string& model_sha256, const std::string& trt, const std::string& gpu,
+                                Precision precision) {
+  std::string name = "birefnet_" + model_sha256.substr(0, 16) + "_trt" + trt + "_" + gpu + "_" +
+                     (precision == Precision::Fp16 ? "fp16" : "fp32");
+  for (char& ch : name) {
+    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '.' && ch != '-') ch = '_';
+  }
+  return name;
+}
+
 }  // namespace
+
+const char* device_name(Device device) {
+  switch (device) {
+    case Device::Auto: return "auto";
+    case Device::Cpu: return "cpu";
+    case Device::Cuda: return "cuda";
+    case Device::TensorRT: return "tensorrt";
+    case Device::DirectML: return "dml";
+  }
+  return "?";
+}
 
 std::string model_cache_dir() {
 #if defined(_WIN32)
@@ -37,16 +102,39 @@ std::string model_cache_dir() {
 #endif
 }
 
-std::string resolve_model(const std::string& spec) {
-  if (spec == "lite") model_error("the lite model isn't available yet; use --model PATH");
-  if (spec != "general") {
-    if (!fs::is_regular_file(spec)) model_error("no model file at " + spec);
-    return spec;
+const embedded::Model* named_model(const std::string& name) {
+  for (const embedded::Model& m : embedded::kModels) {
+    if (name == m.name) return &m;
   }
-  const std::string path = (fs::path(model_cache_dir()) / embedded::kModelFile).string();
+  return nullptr;
+}
+
+ModelFile resolve_model(const std::string& spec, bool fp16_copy) {
+  const embedded::Model* named = named_model(spec);
+  if (!named) {
+    // A path's FP16 copy sits next to it, named the way tools/convert_fp16.py
+    // names it, unless the path already is one.
+    fs::path path(spec);
+    const std::string stem = path.stem().string();
+    const bool is_fp16 = stem.size() > 5 && stem.compare(stem.size() - 5, 5, "_fp16") == 0;
+    if (fp16_copy && !is_fp16) path = path.parent_path() / (stem + "_fp16" + path.extension().string());
+    if (!fs::is_regular_file(path)) {
+      model_error(fp16_copy && !is_fp16 ? "no FP16 copy of " + spec + " at " + path.string() +
+                                              "; tools/convert_fp16.py makes it"
+                                        : "no model file at " + spec);
+    }
+    return {path.string(), ""};
+  }
+  const std::string file = fp16_copy ? named->fp16_file : named->file;
+  const std::string want = fp16_copy ? named->fp16_sha256 : named->sha256;
+  if (file.empty()) {
+    model_error(std::string("this build has no ") + (fp16_copy ? "FP16 copy of the " : "") + spec +
+                " model in tools/MODEL.lock");
+  }
+  const std::string path = (fs::path(model_cache_dir()) / file).string();
   if (!fs::is_regular_file(path)) {
-    model_error("no model at " + path +
-                ". Put the file from tools/export_onnx.py there, or pass --model PATH.");
+    model_error("no model at " + path + ". Run bgremove download-model " + spec +
+                (fp16_copy ? " --precision fp16" : "") + ", or pass --model PATH.");
   }
   std::string digest;
   try {
@@ -54,44 +142,159 @@ std::string resolve_model(const std::string& spec) {
   } catch (const std::exception& e) {
     model_error(e.what());
   }
-  if (digest != embedded::kModelSha256) {
-    model_error(path + " has SHA-256 " + digest + ", expected " + embedded::kModelSha256 +
-                " (tools/MODEL.lock). Refusing to use it.");
+  if (digest != want) {
+    model_error(path + " has SHA-256 " + digest + ", expected " + want +
+                " (tools/MODEL.lock). Refusing to use it; bgremove download-model " + spec + " fetches it again.");
   }
-  return path;
+  return {path, digest};
 }
 
 struct Session::Impl {
   Ort::Env env{ORT_LOGGING_LEVEL_ERROR, "bgremove"};
   Ort::Session session{nullptr};
+  Device device = Device::Cpu;
   std::string input_name, output_name;
+
+  // Builds a session on one provider. Throws Error(Model) if the provider
+  // isn't there or can't take the model.
+  void open(const ModelFile& file, Device dev, Precision precision, int threads);
 };
 
-Session::Session(const std::string& model_path, int threads) : impl_(std::make_unique<Impl>()) {
+void Session::Impl::open(const ModelFile& file, Device dev, Precision precision, int threads) {
+  const bool fp16 = precision == Precision::Fp16;
+  if (dev == Device::DirectML) model_error("DirectML is only available on Windows");
+#if !defined(BGREMOVE_HAVE_CUDA)
+  if (dev == Device::Cuda) model_error("this build doesn't have the CUDA provider");
+#endif
+#if !defined(BGREMOVE_HAVE_TENSORRT)
+  if (dev == Device::TensorRT) model_error("this build doesn't have the TensorRT provider");
+#endif
+  if (dev == Device::Cpu && fp16) model_error("the CPU provider only runs FP32");
+
   try {
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(threads);
     options.SetInterOpNumThreads(1);
     options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     options.AddConfigEntry("session.use_deterministic_compute", "1");
-    impl_->session = Ort::Session(impl_->env, model_path.c_str(), options);
+    options.AddConfigEntry("session.record_ep_graph_assignment_info", "1");
+    // With the memory pattern on, each run's planned block lands on top of
+    // what the last one left in the arena: in batch mode CUDA went from 4.3 to
+    // 8.4 GB and the CPU from 5.4 to 7.8 GB, for no gain in speed.
+    options.DisableMemPattern();
 
-    Ort::AllocatorWithDefaultOptions alloc;
-    if (impl_->session.GetInputCount() != 1 || impl_->session.GetOutputCount() < 1) {
-      model_error(model_path + ": expected one input and at least one output");
+    if (dev == Device::TensorRT) {
+      const std::string trt = load_tensorrt();
+      if (trt.empty()) model_error("TensorRT 10 (libnvinfer.so.10, libnvinfer_plugin.so.10) couldn't be loaded");
+      const std::string gpu = gpu_description();
+      if (gpu.empty()) model_error("NVML couldn't describe GPU 0");
+      const std::string sha = file.sha256.empty() ? sha256_file(file.path) : file.sha256;
+      const fs::path cache = fs::path(model_cache_dir()) / "tensorrt";
+      fs::create_directories(cache);
+      Ort::TensorRTProviderOptions trt_options;
+      trt_options.Update({{"device_id", "0"},
+                          {"trt_fp16_enable", fp16 ? "1" : "0"},
+                          {"trt_engine_cache_enable", "1"},
+                          {"trt_engine_cache_path", cache.string()},
+                          {"trt_engine_cache_prefix", engine_cache_prefix(sha, trt, gpu, precision)},
+                          {"trt_timing_cache_enable", "1"},
+                          {"trt_timing_cache_path", cache.string()}});
+      options.AppendExecutionProvider_TensorRT_V2(*trt_options);
     }
-    impl_->input_name = impl_->session.GetInputNameAllocated(0, alloc).get();
-    impl_->output_name = impl_->session.GetOutputNameAllocated(0, alloc).get();
-    const auto in_shape = impl_->session.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+    if (dev == Device::TensorRT || dev == Device::Cuda) {
+      // TensorRT's leftovers go to CUDA. No TF32, and cuDNN's default
+      // convolution algorithm instead of a search: the same kernels every run,
+      // just as fast in FP32 and a third of the memory in FP16. Update()
+      // resets any key it isn't given.
+      Ort::CUDAProviderOptions cuda_options;
+      cuda_options.Update({{"device_id", "0"}, {"use_tf32", "0"}, {"cudnn_conv_algo_search", "DEFAULT"}});
+      options.AppendExecutionProvider_CUDA_V2(*cuda_options);
+    }
+    session = Ort::Session(env, file.path.c_str(), options);
+  } catch (const Ort::Exception& e) {
+    model_error("ONNX Runtime couldn't load " + file.path + ": " + e.what());
+  } catch (const std::exception& e) {  // hashing or the cache directory
+    model_error(e.what());
+  }
+  device = dev;
+}
+
+Session::Session(const std::string& model, const SessionConfig& config) : impl_(std::make_unique<Impl>()) {
+  // Without this TensorRT may build TF32 kernels for FP32 layers, and the
+  // engine cache name wouldn't show it. The CUDA provider has its own switch.
+  setenv("NVIDIA_TF32_OVERRIDE", "0", 1);
+  const bool fp16 = config.precision == Precision::Fp16;
+
+  // A missing or wrong model file is the same on every provider, so it
+  // fails here. Only CUDA in FP16 needs a different file.
+  ModelFile file;
+  std::string skipped;
+  if (config.device != Device::Auto) {
+    file = resolve_model(model, fp16 && config.device == Device::Cuda);
+    try {
+      impl_->open(file, config.device, config.precision, config.threads);
+    } catch (const Error& e) {
+      throw Error(ErrorKind::Model, std::string(device_name(config.device)) + ": " + e.what());
+    }
+  } else {
+    file = resolve_model(model);
+    std::vector<Device> order;
+#if defined(BGREMOVE_HAVE_TENSORRT)
+    order.push_back(Device::TensorRT);
+#endif
+#if defined(BGREMOVE_HAVE_CUDA)
+    order.push_back(Device::Cuda);
+#endif
+#if defined(_WIN32)
+    order.push_back(Device::DirectML);
+#endif
+    for (Device dev : order) {
+      try {
+        const ModelFile f = fp16 && dev == Device::Cuda ? resolve_model(model, true) : file;
+        impl_->open(f, dev, config.precision, config.threads);
+        file = f;
+        break;
+      } catch (const Error& e) {
+        skipped += std::string(skipped.empty() ? "" : "; ") + device_name(dev) + ": " + e.what();
+      }
+    }
+    if (!impl_->session) {
+      if (fp16 && config.log) config.log("no GPU provider loaded, so the model runs in FP32 on the CPU");
+      impl_->open(file, Device::Cpu, Precision::Fp32, config.threads);
+    }
+  }
+
+  try {
+    Ort::Session& s = impl_->session;
+    if (config.log) {
+      std::string line = std::string("device ") + device_name(impl_->device) +
+                         (config.device == Device::Auto ? " (auto)" : "") + ": " + placement(s);
+      if (!skipped.empty()) line += ". Skipped " + skipped;
+      config.log(line);
+    }
+    Ort::AllocatorWithDefaultOptions alloc;
+    if (s.GetInputCount() != 1 || s.GetOutputCount() < 1) {
+      model_error(file.path + ": expected one input and at least one output");
+    }
+    impl_->input_name = s.GetInputNameAllocated(0, alloc).get();
+    impl_->output_name = s.GetOutputNameAllocated(0, alloc).get();
+    const auto in_shape = s.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
     if (in_shape != std::vector<int64_t>{1, 3, kModelSize, kModelSize}) {
-      model_error(model_path + ": expected a 1x3x1024x1024 input");
+      model_error(file.path + ": expected a 1x3x1024x1024 input");
+    }
+    const auto in_type = s.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType();
+    const auto out_type = s.GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType();
+    if (in_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || out_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      model_error(file.path + ": expected float32 input and output");
     }
   } catch (const Ort::Exception& e) {
-    model_error(std::string("ONNX Runtime couldn't load ") + model_path + ": " + e.what());
+    model_error(std::string("ONNX Runtime couldn't inspect ") + file.path + ": " + e.what());
   }
 }
 
 Session::~Session() = default;
+
+Device Session::device() const { return impl_->device; }
 
 std::vector<float> Session::run(std::vector<float>& input) {
   const std::vector<int64_t> shape{1, 3, kModelSize, kModelSize};

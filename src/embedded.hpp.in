@@ -4,7 +4,22 @@
 namespace bgremove::embedded {
 
 inline constexpr char kParamsJson[] = R"json(@BGREMOVE_PARAMS_JSON@)json";
-inline constexpr char kModelFile[] = "@BGREMOVE_MODEL_FILE@";
-inline constexpr char kModelSha256[] = "@BGREMOVE_MODEL_SHA256@";
+
+// The models --model and download-model know by name, from tools/MODEL.lock.
+// A field is empty where the lock file has no entry.
+struct Model {
+  const char* name;
+  const char* file;
+  const char* sha256;
+  const char* fp16_file;
+  const char* fp16_sha256;
+};
+inline constexpr Model kModels[] = {
+    {"general", "@onnx_file@", "@onnx_sha256@", "@onnx_fp16_file@", "@onnx_fp16_sha256@"},
+    {"lite", "@lite_onnx_file@", "@lite_onnx_sha256@", "@lite_onnx_fp16_file@", "@lite_onnx_fp16_sha256@"},
+};
+
+// Where download-model fetches FILE from: kModelUrl/FILE.
+inline constexpr char kModelUrl[] = "@BGREMOVE_MODEL_URL@";
 
 }  // namespace bgremove::embedded

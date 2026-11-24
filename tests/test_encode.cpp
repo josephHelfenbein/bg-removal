@@ -2,6 +2,7 @@
 // and EXIF orientation.
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <filesystem>
 
 #include "bgremove/error.hpp"
@@ -31,6 +32,25 @@ Image random_image(int w, int h, int samples, int bits, uint32_t seed) {
 }
 
 std::string temp(const std::string& name) { return (fs::temp_directory_path() / name).string(); }
+
+// Writes img and returns the file's bytes.
+std::vector<uint8_t> write_bytes(const Image& img, OutputFormat format, int level, int threads) {
+  OutputSpec spec;
+  spec.path = temp(std::string("bgremove_bytes") + extension(format));
+  spec.format = format;
+  spec.width = img.width;
+  spec.height = img.height;
+  spec.samples = img.samples();
+  spec.bits = img.bits;
+  spec.level = level;
+  spec.threads = threads;
+  auto writer = open_writer(spec, nullptr);
+  for (int y = 0; y < img.height; ++y) writer->write_row(img.row<uint8_t>(y));
+  writer->finish();
+  std::vector<uint8_t> bytes = golden::read_bytes(spec.path);
+  fs::remove(spec.path);
+  return bytes;
+}
 
 Image write_and_read(const Image& img, OutputFormat format, const std::vector<uint8_t>& icc = {},
                      const std::vector<uint8_t>& exif = {}) {
@@ -64,6 +84,24 @@ TEST(Encode, PngAndTiffRoundTripAt8And16Bits) {
         EXPECT_EQ(back.samples(), samples);
         EXPECT_EQ(back.pixels, img.pixels);
       }
+    }
+  }
+}
+
+// PNG and TIFF compress batches of rows on several threads. The bytes must not
+// depend on how many, and an image several batches tall must still decode
+// exactly (each compressed block continues from the one before).
+TEST(Encode, CompressedBytesDontDependOnThreads) {
+  for (OutputFormat f : {OutputFormat::Png, OutputFormat::Tiff}) {
+    for (int bits : {8, 16}) {
+      SCOPED_TRACE(std::string(extension(f)) + " " + std::to_string(bits) + "-bit");
+      Image img = random_image(301, 700, 4, bits, 7);
+      // Smooth rows compress, so the dictionary carried between blocks matters.
+      for (int y = 100; y < 600; ++y) std::memcpy(img.row<uint8_t>(y), img.row<uint8_t>(y % 7), img.row_bytes());
+      const std::vector<uint8_t> one = write_bytes(img, f, 2, 1);
+      EXPECT_EQ(write_bytes(img, f, 2, 3), one);
+      EXPECT_EQ(write_bytes(img, f, 2, 12), one);
+      EXPECT_EQ(write_and_read(img, f).pixels, img.pixels);
     }
   }
 }

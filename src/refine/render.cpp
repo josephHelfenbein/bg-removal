@@ -92,6 +92,7 @@ void render(const Image& src, const float* a0, const Params& params, const Rende
   const size_t out_row = size_t(w) * (options.mask_only ? 1 : src.channels + 1) * (options.bits / 8);
   std::vector<uint8_t> rows(size_t(kStripRows) * out_row);
   std::vector<float> guide, F;
+  BlurFusionScratch scratch;
 
   for (int y0 = 0; y0 < h; y0 += kStripRows) {
     const int y1 = std::min(h, y0 + kStripRows);
@@ -108,9 +109,12 @@ void render(const Image& src, const float* a0, const Params& params, const Rende
       const int h0 = std::max(0, y0 - halo), h1 = std::min(h, y1 + halo);
       guide.resize(size_t(h1 - h0) * w * 3);
       F.resize(guide.size());
-      if (src.bits == 16) guide_rows<uint16_t>(src, h0, h1, guide.data());
-      else guide_rows<uint8_t>(src, h0, h1, guide.data());
-      blur_fusion(guide.data(), &alpha[size_t(h0) * w], w, h1 - h0, k1, k2, F.data(), threads);
+      parallel_for(h0, h1, threads, [&](int lo, int hi) {
+        float* out = &guide[size_t(lo - h0) * w * 3];
+        if (src.bits == 16) guide_rows<uint16_t>(src, lo, hi, out);
+        else guide_rows<uint8_t>(src, lo, hi, out);
+      });
+      blur_fusion(guide.data(), &alpha[size_t(h0) * w], w, h1 - h0, k1, k2, F.data(), threads, &scratch);
       strip_F = &F[size_t(y0 - h0) * w * 3];
       if (timings) timings->foreground_ms += ms_since(start);
     }

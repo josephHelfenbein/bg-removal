@@ -264,14 +264,22 @@ def pick_device(name: str) -> str:
     return name
 
 
-def load_model(device: str = "cpu"):
+VARIANTS = ("general", "lite")
+
+
+def lock_key(key: str, variant: str = "general") -> str:
+    """The MODEL.lock key for a model variant; lite's keys have a lite_ prefix."""
+    return key if variant == "general" else f"{variant}_{key}"
+
+
+def load_model(device: str = "cpu", variant: str = "general"):
     """BiRefNet at the pinned revision, in FP32 and eval mode."""
     import torch
     from transformers import AutoModelForImageSegmentation
 
     lock = read_lock()
     model = AutoModelForImageSegmentation.from_pretrained(
-        lock["hf_repo"], trust_remote_code=True, revision=lock["hf_revision"])
+        lock[lock_key("hf_repo", variant)], trust_remote_code=True, revision=lock[lock_key("hf_revision", variant)])
     return model.to(torch.float32).eval().to(device)
 
 

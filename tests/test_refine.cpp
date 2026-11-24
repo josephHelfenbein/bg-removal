@@ -2,6 +2,7 @@
 // refine_ref on the fixtures from tools/make_golden.py.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <sstream>
@@ -292,5 +293,30 @@ TEST(Refine, OpaqueStaysOpaqueWithTheSourceColors) {
         ASSERT_EQ(golden::sample(out, p * (channels + 1) + channels), src.maxval());
       }
     }
+  }
+}
+
+// The box sums restart at fixed column blocks and the strips don't depend on
+// the thread count, so neither do the output bytes. The image is wide enough
+// for several blocks and has an edge band for the foreground step.
+TEST(Refine, OutputDoesNotDependOnThreadCount) {
+  std::vector<float> a0(size_t(kModelSize) * kModelSize);
+  for (int y = 0; y < kModelSize; ++y) {
+    for (int x = 0; x < kModelSize; ++x) {
+      const float d = std::hypot(x - 512.0f, y - 480.0f);
+      a0[size_t(y) * kModelSize + x] = std::clamp((300.0f - d) / 40.0f + 0.5f, 0.0f, 1.0f);
+    }
+  }
+  const Image src = random_image(700, 530, 3, 8, 11);
+  std::vector<uint8_t> first;
+  for (int threads : {1, 3, 12}) {
+    RenderOptions options;
+    options.threads = threads;
+    std::vector<uint8_t> got;
+    render(src, a0.data(), default_params(), options, [&](const uint8_t* row) {
+      got.insert(got.end(), row, row + size_t(src.width) * 4);
+    });
+    if (first.empty()) first = got;
+    EXPECT_EQ(got, first) << threads << " threads";
   }
 }

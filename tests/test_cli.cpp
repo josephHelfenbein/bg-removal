@@ -61,7 +61,16 @@ TEST_F(Cli, BadArgumentsExitWith2) {
   std::ofstream(dir_ / "ml.json") << R"({"foreground": "multilevel"})";
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("ml.json") + " -o " + out("q.png")), 2);
   EXPECT_EQ(run(shell_quote((dir_ / "missing.png").string())), 2);
-  EXPECT_EQ(run(shell_quote(dir_.string())), 2);  // batch mode isn't there yet
+  // A folder as INPUT needs an output folder, and not the input folder or one inside it.
+  EXPECT_EQ(run(shell_quote(dir_.string())), 2);
+  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + shell_quote(dir_.string())), 2);
+  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("sub")), 2);
+  std::ofstream(dir_ / "file.txt") << "x";
+  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("file.txt")), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --recursive -o " + out("r.png")), 2);
+  EXPECT_EQ(run("download-model huge"), 2);
+  EXPECT_EQ(run("download-model lite general"), 2);
+  EXPECT_EQ(run("download-model lite --precision fp8"), 2);
 }
 
 TEST_F(Cli, BadInputExitsWith3) {
@@ -74,6 +83,10 @@ TEST_F(Cli, BadInputExitsWith3) {
 
 TEST_F(Cli, ModelProblemsExitWith4) {
   EXPECT_EQ(run(shell_quote(input_) + " --model " + out("none.onnx") + " -o " + out("a.png")), 4);
+  // CUDA in FP16 wants the _fp16 copy next to a --model path.
+  std::ofstream(dir_ / "m.onnx") << "not a model";
+  EXPECT_EQ(run(shell_quote(input_) + " --model " + out("m.onnx") + " --device cuda --precision fp16 -o " + out("f.png")),
+            4);
   // "general" with an empty cache, then with a file whose hash is wrong.
   const fs::path home = dir_ / "home";
   const fs::path models = home / "Library" / "Caches" / "bgremove" / "models";
@@ -82,9 +95,10 @@ TEST_F(Cli, ModelProblemsExitWith4) {
   EXPECT_EQ(run(shell_quote(input_) + " -o " + out("b.png"), env), 4);
   for (const fs::path& d : {models, home / ".cache" / "bgremove" / "models"}) {
     fs::create_directories(d);
-    std::ofstream(d / bgremove::embedded::kModelFile) << "not a model";
+    for (const auto& m : bgremove::embedded::kModels) std::ofstream(d / m.file) << "not a model";
   }
   EXPECT_EQ(run(shell_quote(input_) + " -o " + out("c.png"), env), 4);
+  EXPECT_EQ(run(shell_quote(input_) + " --model lite -o " + out("c.png"), env), 4);
   EXPECT_FALSE(fs::exists(dir_ / "c.png"));
   EXPECT_FALSE(fs::exists(dir_ / "c.png.partial"));
 }

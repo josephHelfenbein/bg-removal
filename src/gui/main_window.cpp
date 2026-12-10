@@ -10,11 +10,11 @@
 #include <QFileInfo>
 #include <QKeySequence>
 #include <QMenuBar>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QSettings>
 #include <QStatusBar>
 
+#include <cstdio>
 #include <optional>
 
 #include "bgremove/version.hpp"
@@ -100,12 +100,13 @@ void MainWindow::show_idle() {
 void MainWindow::open_file(const QString& path) {
   const QFileInfo info(path);
   if (info.isDir()) {
-    QMessageBox::information(this, tr("Folders aren't supported yet"),
-                             tr("Open one image at a time; the bgremove command does whole folders."));
+    const QString why = tr("Open one image at a time; the bgremove command does whole folders.");
+    emit open_failed(why);
+    report(QMessageBox::Information, tr("Folders aren't supported yet"), why);
     return;
   }
   if (!model_error_.isEmpty()) {
-    QMessageBox::warning(this, tr("The model couldn't be loaded"), model_error_);
+    report(QMessageBox::Warning, tr("The model couldn't be loaded"), model_error_);
     return;
   }
   if (!model_ready_) {
@@ -130,6 +131,10 @@ void MainWindow::save_to(const QString& path) {
   const std::optional<OutputFormat> format = format_of(path);
   if (!result_ || !format) {
     emit save_done(path, false);
+    if (!format) {
+      report(QMessageBox::Warning, tr("%1 couldn't be saved").arg(QFileInfo(path).fileName()),
+             tr("Save as .png, .webp or .tif."));
+    }
     return;
   }
   statusBar()->showMessage(tr("Saving %1…").arg(QFileInfo(path).fileName()));
@@ -173,6 +178,18 @@ void MainWindow::show_about() {
                          .arg(QApplication::applicationDisplayName(), QString(version())));
 }
 
+void MainWindow::report(QMessageBox::Icon icon, const QString& title, const QString& message) {
+  if (!dialogs_) {
+    std::fprintf(stderr, "BG Remove: %s: %s\n", qUtf8Printable(title), qUtf8Printable(message));
+    return;
+  }
+  // macOS doesn't show a message box's window title: the title goes in bold
+  // as the text, the details under it.
+  QMessageBox box(icon, title, title, QMessageBox::Ok, this);
+  box.setInformativeText(message);
+  box.exec();
+}
+
 void MainWindow::on_ready() {
   model_ready_ = true;
   emit model_ready();
@@ -189,7 +206,8 @@ void MainWindow::on_load_failed(const QString& message) {
   model_error_ = message;
   pending_.clear();
   view_->show_message(tr("The model couldn't be loaded."));
-  QMessageBox::critical(this, tr("The model couldn't be loaded"), message);
+  emit model_failed(message);
+  report(QMessageBox::Critical, tr("The model couldn't be loaded"), message);
 }
 
 void MainWindow::on_stage(int job, const QString& text) {
@@ -214,7 +232,7 @@ void MainWindow::on_failed(int job, const QString& message) {
   setWindowTitle(QApplication::applicationDisplayName());
   setWindowFilePath(QString());
   emit open_failed(message);
-  QMessageBox::warning(this, tr("%1 couldn't be opened").arg(QFileInfo(current_).fileName()), message);
+  report(QMessageBox::Warning, tr("%1 couldn't be opened").arg(QFileInfo(current_).fileName()), message);
 }
 
 void MainWindow::on_saved(const QString& path) {
@@ -225,7 +243,7 @@ void MainWindow::on_saved(const QString& path) {
 void MainWindow::on_save_failed(const QString& path, const QString& message) {
   statusBar()->clearMessage();
   emit save_done(path, false);
-  QMessageBox::warning(this, tr("%1 couldn't be saved").arg(QFileInfo(path).fileName()), message);
+  report(QMessageBox::Warning, tr("%1 couldn't be saved").arg(QFileInfo(path).fileName()), message);
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {

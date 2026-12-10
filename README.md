@@ -320,6 +320,26 @@ the hardened runtime instead, and notarizing (`xcrun notarytool`) is up to you. 
 oldest macOS the tarball runs on is the newest that any of its files was built for,
 which for Homebrew's bottles is the build machine's; the script prints it.
 
+The desktop app, BG Remove, is packaged the same way, with the same ONNX Runtime
+release and Homebrew's Qt (`brew install qtbase`):
+
+```sh
+tools/package_macos_app.sh ~/.local/opt/onnxruntime-osx-arm64-1.32.0
+```
+
+It writes `work/release/BG-Remove-VERSION-macos-arm64.dmg` (about 570 MB; the app is
+about 1 GB, most of it the model) and its SHA-256. It checks the model download-model
+cached (or `BGREMOVE_MODEL`) against `tools/MODEL.lock`, builds the app in
+`build-app/`, and lets `macdeployqt` copy Qt and every library into the app. Then it
+drops Qt's image plugins (the app decodes with bgremove's own decoder), removes search
+paths that lead outside the app, copies in the model and each library's license files
+from Homebrew, fails if any file in the app loads something from outside the app or
+the system, writes the oldest macOS the files run on into `Info.plist`, and signs
+everything ad hoc (`CODESIGN_IDENTITY` as above). Before packing it runs the app once
+with `--check`, which cuts out a test image (a desktop picture, or
+`BGREMOVE_CHECK_IMAGE`) and saves it without a window, under an empty `HOME` with
+`DYLD_PRINT_LIBRARIES`, and fails if anything loaded from outside the app.
+
 ## Python tools
 
 Run everything from the repo root with the venv activated. Generated files go under

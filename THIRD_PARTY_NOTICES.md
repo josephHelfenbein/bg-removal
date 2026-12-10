@@ -23,6 +23,35 @@ either tarball: `bgremove download-model` fetches them.
 | libcurl | 8.22.0 | curl (MIT-style) | system library, `download-model` only |
 | CUDA, cuDNN, TensorRT | 13.x, 9.x, 10.14 | NVIDIA proprietary | not shipped; installed by the user |
 
+**The desktop app, BG Remove.app**, contains everything in the macOS tarball except
+libcurl, plus the general model (`Contents/Resources/models`), Qt and the libraries
+Homebrew's Qt is built with, all in `Contents/Frameworks` and `Contents/PlugIns`. The
+license text of each is in `Contents/Resources/licenses/`, copied from its Homebrew
+formula when the app is packaged, with ONNX Runtime's notices beside them. The ones
+the tarball doesn't have:
+
+| Component | Version | License | How the app uses it |
+| --- | --- | --- | --- |
+| Qt (QtCore, QtGui, QtWidgets, QtDBus, Cocoa platform, macOS style) | 6.12.1 | LGPL-3.0, used under it as dynamically linked frameworks | the window |
+| GLib | 2.88 | LGPL-2.1-or-later | Qt's |
+| gettext's libintl | 1.0 | LGPL-2.1-or-later | GLib's |
+| ICU | 79.1 | Unicode-3.0 | Qt's |
+| FreeType | 2.14 | FTL | Qt's |
+| HarfBuzz | 14.2 | MIT | Qt's |
+| Graphite2 | 1.3.15 | MIT, MPL-2.0, LGPL-2.1-or-later or GPL-2.0-or-later | HarfBuzz's |
+| PCRE2 | 10.47 | BSD-3-Clause | Qt's |
+| double-conversion | 3.4.0 | BSD-3-Clause | Qt's |
+| libb2 | 0.98.1 | CC0-1.0 | Qt's |
+| md4c | 0.5.2 | MIT | Qt's |
+| libpng | 1.6.58 | libpng-2.0 | Qt's |
+| Brotli | 1.2.0 | MIT | FreeType's |
+| D-Bus | 1.16.2 | AFL-2.1 or GPL-2.0-or-later | Qt's (QtDBus) |
+| OpenSSL | 4.1.1 | Apache-2.0 | linked by Homebrew's QtCore |
+
+Qt and the LGPL libraries are separate dynamic libraries in the app, so they can be
+replaced with other builds of the same version. Their source is at qt.io, gnome.org
+and gnu.org, and Homebrew's formulas record exactly which release each one is.
+
 RMBG-2.0 (CC BY-NC 4.0) was only ever a reference and is never shipped. GoogleTest and
 the Python packages in `tools/requirements.txt` are used for development only and are
 not distributed.

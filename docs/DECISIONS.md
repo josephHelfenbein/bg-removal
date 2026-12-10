@@ -837,3 +837,53 @@ a rotated JPEG and a 16-bit Display P3 PNG), and checks that an image opened mid
 replaces the one before it. `BGREMOVE_GUI_SNAPSHOT_DIR` saves a picture of the window
 for each image. The real app was launched on a photo from the build tree and ran, but
 the terminal can't capture the screen, so the pictures come from the offscreen test.
+
+## 2026-12-10, Desktop app, phase 3: packaging
+
+**`macdeployqt` bundles, the script checks.** `tools/package_macos_app.sh` lets Qt's
+`macdeployqt` copy Qt and every non-system library into the app, which it does for
+ours too (ONNX Runtime, the image libraries), then trusts nothing: every reference in
+every Mach-O file has to resolve inside the app or to the system, search paths that
+lead outside it (the build's ONNX Runtime folder, `/opt/homebrew/lib`) are removed,
+and the app is run once. Its `--check IMAGE OUTPUT` mode cuts out an image and saves it
+through the same window code as a drop, with problems on stderr instead of dialogs
+(`MainWindow::set_dialogs`); the script runs it under an empty `HOME`, so the model
+cache isn't there and the bundled model has to be found, and fails if dyld loaded
+anything from outside the app. dyld reports real paths, so the staging folder's real
+path (`/private/var/...`) is what's compared.
+
+**Microsoft's ONNX Runtime release, not Homebrew's.** It's faster (DECISIONS, phase 2)
+and a single library, where Homebrew's pulls in abseil, protobuf, onnx and re2. The app
+and the CLI built on it give identical files; against the CLI built on Homebrew's,
+alpha differed by at most 1 in 65535 on 0.003% of pixels of a test image. Its `lib/`
+has an unversioned full copy, `libonnxruntime.dylib`, that nothing loads, so the CLI's
+install rule now only takes the versioned names. `find_library` cached the library
+from whichever `ONNXRUNTIME_ROOT` was configured first, so it's now found again on
+every configure.
+
+**What Homebrew's Qt brings.** QtCore links OpenSSL and QtGui links QtDBus and D-Bus,
+so they're in the app though it never uses the network; avoiding them would mean
+building Qt. Qt's image plugins are removed. Each bundled library's license files are
+copied from its Homebrew formula into `Contents/Resources/licenses/`, resolving
+aliases like `openssl` to `openssl@4` so nothing is copied twice, and packaging fails
+if a library has none. Qt's formula has no license file, so the LGPL-3.0 and GPL-3.0
+texts are in `tools/licenses/`. `THIRD_PARTY_NOTICES.md` lists what the app adds.
+
+**The minimum macOS comes from the files.** The libraries are Homebrew's bottles for
+this Mac's macOS (15.0), so the app can't run on older versions; the script writes the
+newest minimum among its files into `LSMinimumSystemVersion`, so an older Mac says so
+instead of failing to launch. The template's 13.0 is only a floor.
+
+**Ad hoc signing; Gatekeeper refuses it.** `codesign --verify --deep --strict` passes,
+but `spctl` rejects an app that isn't signed with a Developer ID and notarized, so a
+downloaded copy needs Open Anyway in System Settings › Privacy & Security, or its
+quarantine flag cleared. `CODESIGN_IDENTITY` signs with a certificate and the hardened
+runtime instead; notarizing is the next step after that.
+
+**`.dmg` as ULFO (LZFSE)**, which compresses the model to about half: the image is 570
+MB for a 986 MB app.
+
+**The shared shell functions** (`tools/macos_lib.sh`) are used by both packaging
+scripts. POSIX `sh` functions share their caller's variables, and the first version's
+`out=` overwrote the scripts' output folder, so the library's own variables start with
+`macos_lib_`.

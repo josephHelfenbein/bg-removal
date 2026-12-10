@@ -35,6 +35,9 @@ find_package(Threads REQUIRED)
 
 if(ONNXRUNTIME_ROOT)
   # The release's own .pc and CMake files point at paths it doesn't ship.
+  # Found again on every configure, so pointing ONNXRUNTIME_ROOT at another
+  # release takes effect instead of the cached library from the last one.
+  unset(ONNXRUNTIME_LIBRARY CACHE)
   find_library(ONNXRUNTIME_LIBRARY onnxruntime PATHS ${ONNXRUNTIME_ROOT}/lib NO_DEFAULT_PATH REQUIRED)
   add_library(onnxruntime SHARED IMPORTED)
   set_target_properties(onnxruntime PROPERTIES
@@ -140,7 +143,7 @@ target_compile_definitions(bgremove PRIVATE BGREMOVE_VERSION="${PROJECT_VERSION}
 install(TARGETS bgremove RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(ONNXRUNTIME_ROOT)
   file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so
-       ${ONNXRUNTIME_ROOT}/lib/libonnxruntime*.dylib)
+       ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.[0-9]*.dylib)  # not the unversioned copy nothing loads
   install(FILES ${ort_libs} DESTINATION ${CMAKE_INSTALL_LIBDIR})
   install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME onnxruntime-LICENSE.txt)
   install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}

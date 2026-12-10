@@ -10,6 +10,8 @@
 # OUT_DIR defaults to work/release. The build tree is build-release/. Files are
 # signed ad hoc; set CODESIGN_IDENTITY to sign with a Developer ID instead.
 set -eu
+# shellcheck source=tools/macos_lib.sh
+. "$(dirname "$0")/macos_lib.sh"
 
 if [ $# -lt 1 ]; then
   sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
@@ -32,19 +34,11 @@ cmake --install "$repo/build-release" --prefix "$stage/$name"
 bin=$stage/$name/bin/bgremove
 lib=$stage/$name/lib
 
-# The libraries a Mach-O file loads, without its own install name.
-deps() {
-  otool -L "$1" | tail -n +2 | sed 's/^[[:space:]]*//; s/ (compatibility version.*//' |
-    grep -vxF "$(otool -D "$1" | tail -n +2)" || true
-}
-rpaths() {
-  otool -l "$1" | awk '$2 == "LC_RPATH" {r = 1} r && $1 == "path" {print $2; r = 0}'
-}
 # Where dependency $1 of a file that was at $2 is.
 resolve() {
   case $1 in
     @rpath/*)
-      for r in $(rpaths "$2"); do
+      for r in $(macho_rpaths "$2"); do
         p=$(echo "$r" | sed "s|^@loader_path|$(dirname "$2")|; s|^@executable_path|$(dirname "$2")|")/${1#@rpath/}
         if [ -e "$p" ]; then echo "$p"; return; fi
       done ;;
@@ -52,12 +46,6 @@ resolve() {
     *) echo "$1" ;;
   esac
 }
-# install_name_tool warns on every signed file that its signature is now
-# invalid; they're all signed again below, so only show output on failure.
-relink() {
-  install_name_tool "$@" 2>"$stage/err" || { cat "$stage/err" >&2; exit 1; }
-}
-
 # Each line of todo is a file in the bundle and where it came from, which is
 # what its @loader_path and @rpath entries are relative to. Every library a
 # file loads from outside the system is copied into lib/ and added to the list.
@@ -70,7 +58,7 @@ while line=$(sed -n "${n}p" "$stage/todo") && [ -n "$line" ]; do
   f=${line%% *}
   from=${line#* }
   changes=
-  for d in $(deps "$f"); do
+  for d in $(macho_deps "$f"); do
     case $d in /usr/lib/* | /System/*) continue ;; esac
     base=$(basename "$d")
     if [ ! -e "$lib/$base" ]; then
@@ -89,7 +77,7 @@ while line=$(sed -n "${n}p" "$stage/todo") && [ -n "$line" ]; do
     [ "$d" = "$new" ] || changes="$changes -change $d $new"
   done
   # The binary keeps its one search path, ../lib; the libraries need none.
-  for r in $(rpaths "$f"); do
+  for r in $(macho_rpaths "$f"); do
     [ "$f" = "$bin" ] && [ "$r" = "@loader_path/../lib" ] && continue
     changes="$changes -delete_rpath $r"
   done
@@ -103,7 +91,7 @@ done
 # Everything the bundle loads must now be the system's or in lib/.
 files=$(cut -d' ' -f1 "$stage/todo")
 for f in $files; do
-  for d in $(deps "$f"); do
+  for d in $(macho_deps "$f"); do
     case $d in
       /usr/lib/* | /System/*) ;;
       @rpath/* | @loader_path/*) [ -e "$lib/${d#*/}" ] || { echo "$f loads $d, which isn't in lib/" >&2; exit 1; } ;;
@@ -112,17 +100,12 @@ for f in $files; do
   done
 done
 
-if [ "$identity" = - ]; then
-  # shellcheck disable=SC2086
-  codesign --force --sign - $files
-else
-  # shellcheck disable=SC2086
-  codesign --force --sign "$identity" --options runtime --timestamp $files
-fi
+# shellcheck disable=SC2086
+sign "$identity" $files
 "$bin" --version > /dev/null
 
-# The newest minimum macOS version among the files is the tarball's.
-minos=$(for f in $files; do otool -l "$f" | awk '$1 == "minos" {print $2}'; done | sort -t. -k1,1n -k2,2n | tail -n 1)
+# shellcheck disable=SC2086
+minos=$(macho_minos $files)
 
 mkdir -p "$out"
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"

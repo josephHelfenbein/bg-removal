@@ -34,12 +34,43 @@ void guide_rows(const Image& src, int y0, int y1, float* out) {
   }
 }
 
+// Where the model's alpha is soft (hair), blends a second, gated filter pass
+// with soft_radius_1024 and soft_eps into `alpha`: alpha = w * soft + (1 - w)
+// * alpha, w the upsampled softness weight. Skipped when nothing is soft.
+void soft_pass(const Image& src, const float* a0, const Params& params, int long_side, int s, int threads,
+               float* alpha) {
+  const std::vector<float> softness =
+      softness_weight(a0, params.softness_radius, params.softness_low, params.softness_high, threads);
+  if (std::none_of(softness.begin(), softness.end(), [](float v) { return v > 0; })) return;
+  const std::vector<float> band = band_weight(a0, params.band_radius, threads);
+  Params soft_params = params;
+  soft_params.radius_1024 = params.soft_radius_1024;
+  Fallback gate;  // contrast and band, no R^2 gate (DECISIONS.md, the soft pass)
+  gate.contrast = true;
+  gate.contrast_low = params.contrast_low;
+  gate.contrast_high = params.contrast_high;
+  gate.band = band.data();
+  std::vector<float> soft(size_t(src.width) * src.height);
+  fast_guided_filter(src, a0, radius_at_scale(soft_params, long_side, s), params.soft_eps, s, threads,
+                     soft.data(), gate);
+  const AlphaUpsampler upsample(softness.data(), kModelSize, kModelSize, src.width, src.height);
+  parallel_for(0, src.height, threads, [&](int lo, int hi) {
+    std::vector<float> w(src.width), scratch(kModelSize);
+    for (int y = lo; y < hi; ++y) {
+      upsample.rows(y, y + 1, w.data(), scratch.data());
+      float* out = alpha + size_t(y) * src.width;
+      const float* in = &soft[size_t(y) * src.width];
+      for (int x = 0; x < src.width; ++x) out[x] = w[x] * in[x] + (1.0f - w[x]) * out[x];
+    }
+  });
+}
+
 }  // namespace
 
-std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool no_refine,
+std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
                                  int threads) {
   std::vector<float> alpha(size_t(src.width) * src.height);
-  if (no_refine) {
+  if (plain_alpha) {
     const AlphaUpsampler upsample(a0, kModelSize, kModelSize, src.width, src.height);
     parallel_for(0, src.height, threads, [&](int lo, int hi) {
       std::vector<float> scratch(kModelSize);
@@ -48,7 +79,10 @@ std::vector<float> refined_alpha(const Image& src, const float* a0, const Params
   } else {
     const int long_side = std::max(src.width, src.height);
     const int s = subsample_factor(params, long_side);
-    fast_guided_filter(src, a0, radius_at_scale(params, long_side, s), params.eps, s, threads, alpha.data());
+    const Fallback fallback{params.fallback, params.fallback_low, params.fallback_high};
+    fast_guided_filter(src, a0, radius_at_scale(params, long_side, s), params.eps, s, threads, alpha.data(),
+                       fallback);
+    if (params.soft_pass) soft_pass(src, a0, params, long_side, s, threads, alpha.data());
   }
   const Snap snap{params.tau0, params.tau1};
   parallel_for(0, src.height, threads, [&](int lo, int hi) {
@@ -76,12 +110,12 @@ void blur_sizes(const Params& params, int long_side, int* k1, int* k2) {
 
 void render(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
             const std::function<void(const uint8_t* row)>& emit, RenderTimings* timings) {
-  const bool foreground = !options.no_refine && !options.mask_only;
+  const bool foreground = options.refine != Refine::None && !options.mask_only;
   if (foreground) check_foreground_method(params);
   const int threads = resolve_threads(options.threads);
   const int w = src.width, h = src.height;
   auto start = std::chrono::steady_clock::now();
-  const std::vector<float> alpha = refined_alpha(src, a0, params, options.no_refine, threads);
+  const std::vector<float> alpha = refined_alpha(src, a0, params, options.refine != Refine::Full, threads);
   if (timings) timings->alpha_ms = ms_since(start);
 
   int k1 = 0, k2 = 0;

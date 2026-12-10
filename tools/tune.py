@@ -8,6 +8,10 @@ The grid has 160 runs:
     tau0 = tau1       0, 1/255, 4/255, 0.02
     subsample_factor  auto, 1
 
+The fallback to the plain upsampled alpha and the soft pass for hair
+(fallback*, soft_*, contrast_*, band_radius, softness_*) aren't searched;
+every run uses what params.json says.
+
 Each run is scored by mean(MAD / MAD_base, Grad / Grad_base), where the base
 is --no-refine and the metrics are averaged over the images. Lowest score
 wins. Scores that agree to 4 decimals count as a tie; the cheaper setting
@@ -62,7 +66,7 @@ def grid_for_image(sample: datasets.Sample, params: dict, fake_a0: bool) -> dict
     src, gt, a0 = datasets.load_sample(sample, fake_a0)
     I = rr.guide_image(src)
     long_side = max(src.height, src.width)
-    base = score_alpha(rr.refine_alpha(src, a0, dict(params, tau0=0, tau1=0), no_refine=True), src, gt)
+    base = score_alpha(rr.refine_alpha(src, a0, dict(params, tau0=0, tau1=0), plain_alpha=True), src, gt)
 
     # The filter only depends on (s, r, eps), and on small images auto and
     # s=1 come out the same, so cache it and apply each tau to the result.
@@ -73,7 +77,7 @@ def grid_for_image(sample: datasets.Sample, params: dict, fake_a0: bool) -> dict
         s = rr.subsample_factor(p, long_side)
         r = rr.radius_at_scale(p, long_side, s)
         if (s, r, eps) not in filtered:
-            filtered[s, r, eps] = rr.fast_guided_filter(I, a0, r, eps, s)
+            filtered[s, r, eps] = rr.guided_alpha(I, a0, dict(p, eps=eps), long_side)
         alpha = rr.apply_source_alpha_and_snap(filtered[s, r, eps], src.alpha, src.maxval, tau, tau)
         runs.append(score_alpha(alpha, src, gt))
     return {"base": base, "runs": runs}

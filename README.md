@@ -34,6 +34,23 @@ export LD_LIBRARY_PATH=$HOME/.local/opt/TensorRT-10.14.1.48/lib:$LD_LIBRARY_PATH
 Without TensorRT, `--device auto` uses CUDA; without CUDA, the CPU. `tools/package_linux.sh`
 builds the tarball (see below).
 
+## Install (macOS, from the release tarball)
+
+The tarball holds `bin/bgremove`, ONNX Runtime 1.32 and the image libraries it needs,
+so it doesn't need Homebrew. It's built for Apple Silicon and needs the macOS version
+it was built on (15) or newer. It runs on the CPU.
+
+```sh
+tar xzf bgremove-0.1.0-macos-arm64.tar.gz
+export PATH=$PWD/bgremove-0.1.0-macos-arm64/bin:$PATH
+bgremove --version
+```
+
+It's signed ad hoc, not notarized. If macOS refuses to open it because it can't check
+the developer, clear the quarantine flag the browser set:
+`xattr -dr com.apple.quarantine bgremove-0.1.0-macos-arm64`. `tools/package_macos.sh`
+builds the tarball (see below).
+
 ## Getting the model
 
 ```sh
@@ -56,6 +73,7 @@ bgremove photo.jpg                       # writes photo_nobg.png next to it
 bgremove photo.jpg -o out.webp           # the format follows the extension
 bgremove scan.tif --format tiff --depth 16
 bgremove photo.jpg --mask-only -o mask.png
+bgremove photo.jpg --refine colors       # the model's edge, cleaned-up edge colors
 bgremove photo.jpg --no-refine --timings
 bgremove photo.jpg --device cuda --precision fp16
 bgremove photos/ -o cutouts/             # every image in photos/, one model session
@@ -71,7 +89,8 @@ bgremove photos/ -o cutouts/ --recursive # and its subfolders, mirrored in cutou
 | `--precision fp32\|fp16` | fp32 | model precision on the GPU |
 | `--model general\|lite\|PATH` | general | a cached model, or an `.onnx` file |
 | `--mask-only` | off | write just the alpha as a one-channel image |
-| `--no-refine` | off | plain upsampled alpha and source colors |
+| `--refine full\|colors\|none` | full | how the edge is rebuilt, see below |
+| `--no-refine` | off | the same as `--refine none` |
 | `--params FILE` | built in | refinement settings, params.json style; missing keys keep the built-in values |
 | `--threads N` | all cores | threads for refinement, compression and the CPU provider |
 | `--png-level 0-9` | 2 | zlib level for PNG and TIFF, lossless preset for WebP |
@@ -80,6 +99,16 @@ bgremove photos/ -o cutouts/ --recursive # and its subfolders, mirrored in cutou
 | `--overwrite` | off | replace outputs that exist; otherwise they're skipped |
 | `--timings` | off | stage times, peak RAM and GPU memory as JSON on stderr |
 | `-h, --help`, `--version` | | |
+
+`--refine full` runs the guided filter on the alpha and estimates the edge colors with
+blur fusion. Where the photo can't tell subject from background, such as a dark sleeve
+on a dark stage, the filter could only blur the model's edge, so there the alpha falls
+back to the plain upsampled one (`fallback` in params.json). Where the model's edge is
+soft rather than a crisp line, as around hair, a second pass with a larger window takes
+over and pulls the strands out of the model's blur (`soft_pass`). `--refine colors` keeps
+the plain upsampled alpha everywhere but still estimates the edge colors, which takes
+the background's tint out of hair and other soft edges. `--refine none` uses the plain
+alpha and the source's colors.
 
 WebP output is 8-bit only and turns gray images into RGB. PNG and TIFF keep gray as
 gray+alpha. TIFF output has no EXIF.
@@ -161,17 +190,22 @@ tools only run it on the CPU.
 
 ```sh
 brew install cmake ninja pkgconf jpeg-turbo libspng webp libtiff little-cms2 \
-             zlib-ng-compat onnxruntime googletest curl python@3.12
+             zlib-ng onnxruntime googletest python@3.12
 
 /opt/homebrew/bin/python3.12 -m venv .venv
 .venv/bin/pip install -r tools/requirements.txt
 ```
 
 A few Homebrew names differ from what you might expect. libjpeg-turbo is `jpeg-turbo`,
-and pkg-config is now `pkgconf`, though `pkg-config` still works as an alias.
-PNG and TIFF output now use zlib-ng's own API (pkg-config `zlib-ng`), not the
-`zlib-ng-compat` copy of zlib, and `download-model` uses libcurl. Neither has been tried
-on macOS yet; Homebrew may need its `zlib-ng` formula as well.
+and pkg-config is now `pkgconf`, though `pkg-config` still works as an alias. PNG and
+TIFF output use zlib-ng's own API, which is the `zlib-ng` formula; `zlib-ng-compat`,
+the drop-in zlib, isn't used. `download-model` links the libcurl that comes with
+macOS, which Homebrew's pkg-config already finds, so Homebrew's `curl` isn't needed.
+
+There's no GPU provider on the Mac, so `--device auto` uses the CPU. Homebrew's ONNX
+Runtime is the slower of the two builds tried (see `docs/DECISIONS.md`, Phase 2); for
+speed, point CMake at Microsoft's macOS release with `-DONNXRUNTIME_ROOT`, as the
+packaging script does.
 
 ### Building
 
@@ -232,14 +266,24 @@ builds the engine, which takes a few minutes. The FP16 test also wants
 `work/models/birefnet_general_1024_fp16.onnx` (see below) and skips CUDA without it.
 
 With the models fetched by `download-model` instead of exported, point the build at
-them: `-DBGREMOVE_TEST_MODEL=$HOME/.cache/bgremove/models/birefnet_general_1024.onnx`,
-and likewise `BGREMOVE_TEST_MODEL_FP16` and `BGREMOVE_TEST_MODEL_LITE`. The download
-tests serve the lite model from a small HTTP server on 127.0.0.1 and skip without it.
+them: `-DBGREMOVE_TEST_MODEL=$HOME/.cache/bgremove/models/birefnet_general_1024.onnx`
+(`$HOME/Library/Caches/bgremove/models/...` on macOS), and likewise
+`BGREMOVE_TEST_MODEL_FP16` and `BGREMOVE_TEST_MODEL_LITE`. The download tests serve the
+lite model from a small HTTP server on 127.0.0.1 and skip without it.
 To check that nothing else needs the network, run them in a network namespace with
 only loopback:
 
 ```sh
 unshare -rn sh -c 'ip link set lo up; ctest --test-dir build'
+```
+
+macOS has no network namespaces; `sandbox-exec` (deprecated, but still there) does the
+same job with a profile that only allows loopback:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)
+  (allow network* (local ip "localhost:*"))(allow network* (remote ip "localhost:*"))' \
+  ctest --test-dir build
 ```
 
 ### Packaging
@@ -252,6 +296,29 @@ builds a release tree in `build-release/`, installs it with `cmake --install`, a
 writes `work/release/bgremove-VERSION-linux-x86_64.tar.gz` and its SHA-256. The binary
 finds ONNX Runtime in the `lib` folder next to it. `THIRD_PARTY_NOTICES.md` (installed
 with it) has the licenses; no NVIDIA files are shipped.
+
+On the Mac, unpack Microsoft's macOS release outside the repo and pass it in:
+
+```sh
+cd ~/.local/opt
+curl -LO https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-osx-arm64-1.32.0.tgz
+tar xzf onnxruntime-osx-arm64-1.32.0.tgz
+cd -
+tools/package_macos.sh ~/.local/opt/onnxruntime-osx-arm64-1.32.0
+```
+
+It builds and installs the same way and writes
+`work/release/bgremove-VERSION-macos-arm64.tar.gz` and its SHA-256. A Mac has no
+system copies of the image libraries, so the script also copies the Homebrew ones the
+binary loads into `lib/`: libjpeg-turbo, libspng, libwebp, libtiff, Little CMS,
+zlib-ng, and libtiff's zstd and liblzma. It repoints them with `install_name_tool` to
+load from there, fails if anything outside `lib/` and the system is left, and signs
+every file again, since editing a file voids its signature. libcurl, zlib and libc++
+are the system's. The signatures are ad hoc; with
+`CODESIGN_IDENTITY="Developer ID Application: ..."` it signs with that certificate and
+the hardened runtime instead, and notarizing (`xcrun notarytool`) is up to you. The
+oldest macOS the tarball runs on is the newest that any of its files was built for,
+which for Homebrew's bottles is the build machine's; the script prints it.
 
 ## Python tools
 
@@ -273,7 +340,8 @@ python tools/convert_fp16.py                    # work/models/birefnet_general_1
 `infer_ref.py` accepts files, directories or manifest CSVs. It caches the model output
 by the SHA-256 of each input file, so the later steps never run the model again. It
 uses MPS when available; on the test images MPS agrees with CPU to about 1e-5.
-`refine_ref.py` takes `--no-refine`, `--foreground multilevel` and `--depth 16`.
+`refine_ref.py` takes `--refine full|colors|none` (or `--no-refine`),
+`--foreground multilevel` and `--depth 16`.
 
 `convert_fp16.py` checks the FP32 file against `MODEL.lock` first, and records the FP16
 copy's hash there; `--check-only` hashes an existing copy against it. The conversion

@@ -6,13 +6,15 @@
 
 #include "bgremove/image.hpp"
 #include "bgremove/params.hpp"
+#include "bgremove/pipeline.hpp"
 
 namespace bgremove {
 
 // The full-size alpha: the fast guided filter on the model's 1024x1024
-// output (or plain bilinear upsampling with no_refine), then the source's own
-// alpha and snapping. width * height floats in [0, 1].
-std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool no_refine,
+// output, with the fallback and the soft pass if params ask for them (or
+// plain bilinear upsampling with plain_alpha), then the source's own alpha and
+// snapping. width * height floats in [0, 1].
+std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
                                  int threads);
 
 // Throws Error(BadArgs) if params ask for a foreground method this build
@@ -25,7 +27,7 @@ void blur_sizes(const Params& params, int long_side, int* k1, int* k2);
 struct RenderOptions {
   int bits = 8;
   bool mask_only = false;
-  bool no_refine = false;
+  Refine refine = Refine::Full;
   int threads = 0;
 };
 
@@ -34,10 +36,11 @@ struct RenderTimings {
   double foreground_ms = 0;
 };
 
-// Refines, estimates foreground colors and composes the output, calling
-// emit() with each finished row from top to bottom. Work happens in 256-row
-// strips; foreground colors are only computed for strips that have pixels
-// strictly between transparent and opaque.
+// Refines as options.refine says, estimates foreground colors unless it's
+// Refine::None, and composes the output, calling emit() with each finished
+// row from top to bottom. Work happens in 256-row strips; foreground colors
+// are only computed for strips that have pixels strictly between transparent
+// and opaque.
 void render(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
             const std::function<void(const uint8_t* row)>& emit, RenderTimings* timings = nullptr);
 

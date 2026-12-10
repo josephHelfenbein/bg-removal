@@ -27,7 +27,12 @@ const char* const kUsage =
     "                          output format (default: from OUTPUT's extension, else png)\n"
     "      --depth 8|16        output bit depth (default: the input's; WebP is 8-bit only)\n"
     "      --mask-only         write just the alpha, as a grayscale image\n"
-    "      --no-refine         plain upsampled alpha and source colors\n"
+    "      --refine full|colors|none\n"
+    "                          full: guided-filter alpha and estimated edge colors;\n"
+    "                          colors: plain upsampled alpha, estimated edge colors;\n"
+    "                          none: plain upsampled alpha and source colors\n"
+    "                          (default: full)\n"
+    "      --no-refine         the same as --refine none\n"
     "      --model NAME|PATH   general or lite (the cached models), or an .onnx file\n"
     "                          (default: general)\n"
     "      --device auto|cpu|cuda|tensorrt|dml\n"
@@ -78,6 +83,13 @@ std::optional<Device> device_named(const std::string& name) {
   if (name == "cuda") return Device::Cuda;
   if (name == "tensorrt") return Device::TensorRT;
   if (name == "dml") return Device::DirectML;
+  return std::nullopt;
+}
+
+std::optional<Refine> refine_named(const std::string& name) {
+  if (name == "full") return Refine::Full;
+  if (name == "colors") return Refine::Colors;
+  if (name == "none") return Refine::None;
   return std::nullopt;
 }
 
@@ -176,8 +188,14 @@ Args parse_args(int argc, char** argv) {
       if (!(o.max_megapixels > 0)) bad_args("--max-megapixels needs a positive number");
     } else if (arg == "--mask-only") {
       flag(o.mask_only);
+    } else if (arg == "--refine") {
+      const std::string name = take_value();
+      const std::optional<Refine> refine = refine_named(name);
+      if (!refine) bad_args("--refine needs full, colors or none, got '" + name + "'");
+      o.refine = *refine;
     } else if (arg == "--no-refine") {
-      flag(o.no_refine);
+      if (inline_value) bad_args(arg + " doesn't take a value");
+      o.refine = Refine::None;
     } else if (arg == "--overwrite") {
       flag(o.overwrite);
     } else if (arg == "--recursive") {

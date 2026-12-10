@@ -210,7 +210,7 @@ def scene_alpha(w: int, h: int) -> np.ndarray:
 
 
 def refine_cases(out: Path) -> list[str]:
-    """Returns cases.txt lines: case source params output_bits (0 = source depth)."""
+    """Returns cases.txt lines: case source params output_bits (0 = source depth) refine mode."""
     out.mkdir(parents=True, exist_ok=True)
     sources = []  # (case name, file, true alpha)
     for s in make_manifest.make_fake(out / "fake", 3):
@@ -231,8 +231,8 @@ def refine_cases(out: Path) -> list[str]:
 
     base = common.load_params()
     psets = {"default": base,
-             "alt": dict(base, subsample_factor=2, radius_1024=4, eps=1e-3, tau0=0.01, tau1=0.02,
-                         blur_sizes_scaled=True)}
+             "alt": dict(base, subsample_factor=2, radius_1024=4, eps=1e-3, fallback=False, soft_pass=False,
+                         tau0=0.01, tau1=0.02, blur_sizes_scaled=True)}
     for name, p in psets.items():
         (out / f"{name}.json").write_text(json.dumps(p, indent=2) + "\n")
 
@@ -240,17 +240,20 @@ def refine_cases(out: Path) -> list[str]:
     for case, file, gt in sources:
         a0s[case], files[case] = datasets.fake_a0(gt), file
         a0s[case].astype("<f4").tofile(out / f"{case}.a0.f32")
-    # Every case with both param sets, plus 8 -> 16 and 16 -> 8 bit output.
-    jobs = [(case, pset, 0) for case in a0s for pset in psets]
-    jobs += [("big_rgb8", "default", 16), ("big_rgb16", "default", 8)]
+    # Every case with both param sets, plus 8 -> 16 and 16 -> 8 bit output,
+    # and --refine colors (plain alpha, estimated colors).
+    jobs = [(case, pset, 0, "full") for case in a0s for pset in psets]
+    jobs += [("big_rgb8", "default", 16, "full"), ("big_rgb16", "default", 8, "full")]
+    jobs += [("big_rgb8", "default", 0, "colors"), ("big_rgba", "alt", 0, "colors")]
     lines = []
-    for case, pset, bits in jobs:
+    for case, pset, bits, mode in jobs:
         src = common.decode(files[case])
-        alpha, F, aq = refine_ref.refine(src, a0s[case], psets[pset], out_bits=bits or None)
-        tag = f"{case}_{pset}" + (f"_d{bits}" if bits else "")
+        alpha, F, aq = refine_ref.refine(src, a0s[case], psets[pset], out_bits=bits or None,
+                                         plain_alpha=mode == "colors")
+        tag = f"{case}_{pset}" + (f"_d{bits}" if bits else "") + ("" if mode == "full" else f"_{mode}")
         alpha.astype("<f4").tofile(out / f"{tag}.alpha.f32")
         common.write_png(out / f"{tag}.png", refine_ref.compose(src, F, aq, bits or None))
-        lines.append(f"{case} {files[case].relative_to(out)} {pset} {bits}")
+        lines.append(f"{case} {files[case].relative_to(out)} {pset} {bits} {mode}")
     return lines
 
 

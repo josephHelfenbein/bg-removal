@@ -128,7 +128,7 @@ void finish(Job& job, std::vector<float>& logits, const Options& options, const 
   RenderOptions render_options;
   render_options.bits = job.bits;
   render_options.mask_only = options.mask_only;
-  render_options.no_refine = options.no_refine;
+  render_options.refine = options.refine;
   render_options.threads = threads;
   RenderTimings render_timings;
   render(job.src, logits.data(), params, render_options, [&](const uint8_t* row) { job.writer->write_row(row); },
@@ -160,7 +160,7 @@ bool process_file(const Options& options, const Params& params, Timings* timings
   const std::string output =
       options.output.empty() ? default_output_path(options.input, options.format) : options.output;
   if (!options.overwrite && fs::exists(output)) return false;
-  if (!options.no_refine && !options.mask_only) check_foreground_method(params);
+  if (options.refine != Refine::None && !options.mask_only) check_foreground_method(params);
   const int threads = resolve_threads(options.threads);
 
   const std::unique_ptr<Job> job = prepare(options.input, output, options, params, threads);
@@ -187,7 +187,7 @@ bool process_file(const Options& options, const Params& params, Timings* timings
 
 void process_batch(const std::vector<BatchItem>& items, const Options& options, const Params& params,
                    const std::function<void(const BatchResult&)>& done) {
-  if (!options.no_refine && !options.mask_only) check_foreground_method(params);
+  if (options.refine != Refine::None && !options.mask_only) check_foreground_method(params);
   const int threads = resolve_threads(options.threads);
   std::vector<bool> work(items.size());
   for (size_t i = 0; i < items.size(); ++i) work[i] = options.overwrite || !fs::exists(items[i].output);

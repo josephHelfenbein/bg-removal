@@ -641,3 +641,126 @@ such a header by hand.
 system update and a reboot halfway through Phase 5. Everything was rebuilt from clean
 trees and every check was run again on them; the README's version table is the new
 one. TensorRT and ONNX Runtime are unchanged.
+
+## 2026-12-06, macOS
+
+**The download tests set HOME as well as XDG_CACHE_HOME.** On macOS the model cache is
+`$HOME/Library/Caches/bgremove/models` and ignores `XDG_CACHE_HOME`, so the tests looked
+for the file under their temporary folder while `download-model` wrote it into the real
+cache. Pointing both at the temporary folder works on either platform, as `test_cli.cpp`
+already did.
+
+**The macOS tarball ships the image libraries.** A Mac has no system copies of them, and
+asking users for Homebrew would also tie the tarball to Homebrew's versions of the day.
+`tools/package_macos.sh` follows what the binary loads with `otool -L`, copies every
+library from outside `/usr/lib` and `/System` into `lib/`, and relinks them with
+`install_name_tool`: the binary loads `@rpath/NAME` through its one search path,
+`@loader_path/../lib`, and the libraries load each other as `@loader_path/NAME` with
+no search paths of their own. Static linking was the other option, but Homebrew installs
+the `.dylib` next to each `.a`, Apple's linker takes the `.dylib`, and libtiff's
+dependencies would have to be listed by hand. The script refuses to pack anything that
+still loads from outside the bundle and the system.
+
+**Signing is ad hoc by default.** Editing a Mach-O file voids its signature, and Apple
+Silicon won't run unsigned code, so every file is signed again. A Developer ID and
+notarization need the owner's Apple account; `CODESIGN_IDENTITY` takes the certificate,
+and notarizing is left to the owner.
+
+**The oldest macOS it runs on is Homebrew's.** Homebrew's bottles are built for the
+macOS they're installed on (15.0 here), and the newest minimum among the files is the
+tarball's; the script prints it. Supporting older versions would mean building the
+image libraries with an older `MACOSX_DEPLOYMENT_TARGET`.
+
+**The script was checked with a stand-in for Microsoft's release.** GitHub's
+microsoft/onnxruntime wasn't reachable from the session, so `ONNXRUNTIME_ROOT` was put
+together from the PyPI wheel's `libonnxruntime.1.32.0.dylib` (install name
+`@rpath/libonnxruntime.1.dylib`, with symlinks for that name and `libonnxruntime.dylib`)
+and Homebrew's 1.32.0 headers. Unpacked into an empty folder and run with an empty HOME
+and no Homebrew on PATH, the tarball loaded only its own and the system's libraries
+(`DYLD_PRINT_LIBRARIES`) and cut out a 3000x3000 JPEG with the lite model.
+
+## 2026-12-06, Refinement on real photos
+
+**The guided filter feathered dark edges.** On the owner's seven photos (dark leather
+against dark stages and crowds), `--refine full` with the spec's start values
+(r_1024 = 8, eps = 1e-4) left 2 to 4 times as many partly transparent pixels as
+`--no-refine`, up to 28% of the subject's area. Where subject and background are the
+same color the guide has nothing to fit, a goes to 0, and the filter just box-blurs A0
+twice; at r_1024 = 8 that's a ramp about 100 px wide on a 3072 px photo. eps = 1e-4 is
+also bigger than the guide's variance in dark areas, which pushes a toward 0 there too.
+Where the filtered output looked better, in hair, it was mostly blur fusion's colors:
+`--no-refine` keeps the source colors, which carry the background's tint.
+
+**r_1024 = 2 and eps = 1e-5 are the new defaults.** The spec's tuning grid hasn't run on
+a dataset yet, so `params.json` still held the start values. On the seven photos, r = 2
+and eps = 1e-5 brought the partly transparent area down to 4.6 to 9.5% (`--no-refine`:
+4.3 to 8.1%) and kept the hair colors clean. r = 8 does separate single stray hairs a
+little more crisply in front of a contrasting background, but not by enough to pay for
+the dark edges. The tuning grid includes both values and should confirm or replace this
+once it runs.
+
+**The fallback to the plain upsampled alpha.** Each window also gets the R^2 of its
+linear fit, (a . cov(I, p) + 1e-6) / (var(p) + 1e-6) clamped to [0, 1], box-filtered and
+upsampled like a and b, and the output is w * filtered + (1 - w) * plain with
+w = clamp((R^2 - 0.3) / 0.5, 0, 1). The 1e-6 makes windows with flat alpha count as
+explained without a threshold that C++ and NumPy could land on different sides of.
+It costs a fourteenth box mean (p^2) and a fifth coefficient plane. On the photos it
+took pic2's band from 7.0% to 5.7% and cleaned up the crowd behind pic3's arm. It's on
+by default (`fallback`, `fallback_low`, `fallback_high` in params.json), and the Python
+reference does the same, operation for operation; the `alt` golden params turn it off so
+both paths are checked. `tune.py` uses whatever params.json says rather than searching
+it.
+A cascade (r = 2 with fallback as the base, r = 8 only where its own fit is good) was
+tried and didn't bring back r = 8's strands, so it was dropped.
+
+**`--refine colors`.** Blur fusion doesn't depend on the guided filter, so `--refine`
+now has three modes: `full` (filter and estimated colors), `colors` (plain upsampled
+alpha with estimated colors) and `none` (plain alpha and source colors, what
+`--no-refine` always did; the flag stays as an alias). In `colors` the alpha is exactly
+`none`'s, and opaque pixels still keep the source colors bit for bit.
+
+**The soft pass for hair.** Checking pic2 and pic7 afterwards showed one regression:
+over a light background, the top of pic2's gray hair (shot against black) had dark
+blotches between the outer strands that the old r_1024 = 8 output didn't. The model
+leaves a soft blob there, and a 2-pixel window is too small to pull strands out of it.
+At r = 8 the filter does it well (median R^2 0.88 there), but r = 8 everywhere softened
+hard lines again. The two cases can be told apart from the model's own alpha: on a
+crisp line it goes from 0 to 1 in a pixel or two, in hair it leaves a wide area in
+between. Within 6 model pixels, the fraction of model pixels strictly between 0.05 and
+0.95 had medians of 0.18 to 0.31 at the photos' hard edges (90th percentile at most
+0.38) and 0.51 to 0.62 in hair. So:
+
+- The main pass stays r_1024 = 2 with the R^2 fallback.
+- A soft pass runs at `soft_radius_1024` = 8 with its own `soft_eps` = 1e-4. Its gate
+  is the guide's contrast (tr Sigma, ramping over [0.003, 0.03], so dark-on-dark
+  windows fall back to the plain alpha) times a band weight that keeps it within
+  `band_radius` = 3 model pixels of where 0.02 < A0 < 0.98, easing off over 3 more (so
+  it can't copy background texture into confident background, as r = 8 did into
+  pic3's crowd).
+- The two are blended by the softness weight: the fraction above mapped from
+  [0.3, 0.5] to [0, 1], on the model's 1024x1024 grid, upsampled like A0. Where nothing
+  is soft the soft pass is skipped.
+
+The first version of the soft pass still left black in pic2's hair that the original
+r = 8, eps = 1e-4 output didn't: 1476 pixels in the hair crop that were darker than
+0.12 yet more than 0.15 opaque, against the original's 850. Three things added to it.
+eps = 1e-5 lets the fit use the faint color differences in the black background to
+reproduce the model's blob (the soft pass alone, ungated: 1294); eps = 1e-4 keeps the
+fit to brightness, where dark means transparent (850). An R^2 gate in the soft pass
+added 88 more by mixing in the blob where the fit was merely good, and contrast and
+the band already cover what it was there for, so the soft pass has no R^2 gate. And a
+second box filter on the softness weight kept it below 1 at the outer strands, which
+let about 20% of the main pass back in; without it the dark count is 931. None of
+these changed the hard edges: every photo's partly transparent area stayed at or below
+the first version's.
+
+On the seven photos this keeps the main pass's hard lines (partly transparent area 4.1
+to 9.5% of the subject, against 4.0 to 8.9% for the main pass alone, 3.5 to 8.0% for
+`--no-refine` and 5.2 to 14.4% for r = 8 with R^2, contrast and band gates everywhere)
+and the soft pass's clean hair. `tune.py` recomputes the soft pass for every (s, r, eps)
+in its grid although it only depends on s, which doubles a tuning run's filter time. The
+thresholds were picked by looking at these seven photos, so they're the first thing
+`tune.py` should check on a dataset. The 0.02/0.98 and 0.05/0.95 cut-offs are fixed;
+the radii, soft_eps and the contrast and softness ranges are in params.json. The soft
+pass costs a second filter pass and, at full size, a second float alpha buffer
+(200 MB at 50 MP).

@@ -110,6 +110,18 @@ Params parse(const std::string& json, const Params& base, std::set<std::string>&
     else if (key == "subsample_long_side") p.subsample_long_side = as_int(v, key);
     else if (key == "radius_1024") p.radius_1024 = v.number();
     else if (key == "eps") p.eps = v.number();
+    else if (key == "fallback") p.fallback = v.boolean();
+    else if (key == "fallback_low") p.fallback_low = v.number();
+    else if (key == "fallback_high") p.fallback_high = v.number();
+    else if (key == "soft_pass") p.soft_pass = v.boolean();
+    else if (key == "soft_radius_1024") p.soft_radius_1024 = v.number();
+    else if (key == "soft_eps") p.soft_eps = v.number();
+    else if (key == "contrast_low") p.contrast_low = v.number();
+    else if (key == "contrast_high") p.contrast_high = v.number();
+    else if (key == "band_radius") p.band_radius = as_int(v, key);
+    else if (key == "softness_radius") p.softness_radius = as_int(v, key);
+    else if (key == "softness_low") p.softness_low = v.number();
+    else if (key == "softness_high") p.softness_high = v.number();
     else if (key == "tau0") p.tau0 = v.number();
     else if (key == "tau1") p.tau1 = v.number();
     else if (key == "foreground") p.foreground = v.string();
@@ -123,6 +135,16 @@ Params parse(const std::string& json, const Params& base, std::set<std::string>&
   check(p.subsample_long_side > 0, "subsample_long_side must be > 0");
   check(p.radius_1024 > 0, "radius_1024 must be > 0");
   check(p.eps > 0, "eps must be > 0");
+  check(p.fallback_low >= 0 && p.fallback_low < p.fallback_high && p.fallback_high <= 1,
+        "fallback_low and fallback_high must satisfy 0 <= low < high <= 1");
+  check(p.soft_radius_1024 > 0, "soft_radius_1024 must be > 0");
+  check(p.soft_eps > 0, "soft_eps must be > 0");
+  check(p.contrast_low >= 0 && p.contrast_low < p.contrast_high,
+        "contrast_low and contrast_high must satisfy 0 <= low < high");
+  check(p.band_radius >= 1 && p.band_radius <= 64, "band_radius must be 1-64");
+  check(p.softness_radius >= 1 && p.softness_radius <= 64, "softness_radius must be 1-64");
+  check(p.softness_low >= 0 && p.softness_low < p.softness_high && p.softness_high <= 1,
+        "softness_low and softness_high must satisfy 0 <= low < high <= 1");
   check(p.tau0 >= 0 && p.tau0 < 0.5 && p.tau1 >= 0 && p.tau1 < 0.5, "tau0 and tau1 must be in [0, 0.5)");
   check(p.foreground == "blur_fusion" || p.foreground == "multilevel",
         "foreground must be blur_fusion or multilevel");
@@ -131,7 +153,7 @@ Params parse(const std::string& json, const Params& base, std::set<std::string>&
   return p;
 }
 
-constexpr size_t kParamCount = 11;
+constexpr size_t kParamCount = 23;
 
 }  // namespace
 

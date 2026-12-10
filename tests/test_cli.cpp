@@ -55,6 +55,9 @@ TEST_F(Cli, BadArgumentsExitWith2) {
   EXPECT_EQ(run(shell_quote(input_) + " -o " + out("x.webp") + " --depth 16"), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --depth 12"), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --png-level 10"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --refine some"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --refine"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --no-refine=yes"), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("missing.json")), 2);
   std::ofstream(dir_ / "bad.json") << R"({"eps": -1})";
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("bad.json") + " -o " + out("p.png")), 2);

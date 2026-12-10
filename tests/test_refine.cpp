@@ -200,6 +200,143 @@ TEST(GuidedFilter, FlatAndGrayGuidesStayFinite) {
   }
 }
 
+// A vertical edge in the model's alpha, 0 on the left and 1 on the right.
+std::vector<float> edge_a0() {
+  std::vector<float> a0(size_t(kModelSize) * kModelSize);
+  for (size_t i = 0; i < a0.size(); ++i) a0[i] = std::clamp((float(i % kModelSize) - 510.0f) / 4.0f, 0.0f, 1.0f);
+  return a0;
+}
+
+std::vector<float> upsampled(const std::vector<float>& a0, int w, int h) {
+  std::vector<float> out(size_t(w) * h), scratch(kModelSize);
+  AlphaUpsampler(a0.data(), kModelSize, kModelSize, w, h).rows(0, h, out.data(), scratch.data());
+  return out;
+}
+
+double max_diff(const std::vector<float>& a, const std::vector<float>& b) {
+  double worst = 0;
+  for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::fabs(double(a[i]) - b[i]));
+  return worst;
+}
+
+// A flat guide can't explain the edge, so the filter alone blurs it and the
+// fallback brings back the plain upsampled alpha.
+TEST(GuidedFilter, FallbackKeepsEdgesTheGuideCantSee) {
+  const int w = 256, h = 256;
+  Image flat = random_image(w, h, 3, 8, 1);
+  std::fill(flat.pixels.begin(), flat.pixels.end(), uint8_t(128));
+  const auto a0 = edge_a0();
+  const auto plain = upsampled(a0, w, h);
+  for (int r : {2, 8}) {
+    std::vector<float> off(plain.size()), on(plain.size());
+    fast_guided_filter(flat, a0.data(), r, 1e-5, 1, 4, off.data());
+    fast_guided_filter(flat, a0.data(), r, 1e-5, 1, 4, on.data(), Fallback{true, 0.3, 0.8});
+    EXPECT_GT(max_diff(off, plain), 0.3) << "r=" << r;
+    EXPECT_LT(max_diff(on, plain), 0.1) << "r=" << r;
+  }
+}
+
+// The guide is the alpha itself, so every window's fit explains it and the
+// fallback changes nothing.
+TEST(GuidedFilter, FallbackLeavesExplainedAlphaAlone) {
+  const int w = 256, h = 256;
+  const auto a0 = edge_a0();
+  const auto plain = upsampled(a0, w, h);
+  Image guide = random_image(w, h, 3, 16, 1);
+  for (int y = 0; y < h; ++y) {
+    uint16_t* row = guide.row<uint16_t>(y);
+    for (int x = 0; x < w; ++x) {
+      const auto v = uint16_t(std::lround((plain[size_t(y) * w + x] * 0.8 + 0.1) * 65535));
+      for (int c = 0; c < 3; ++c) row[x * 3 + c] = v;
+    }
+  }
+  std::vector<float> off(plain.size()), on(plain.size());
+  fast_guided_filter(guide, a0.data(), 4, 1e-5, 1, 4, off.data());
+  fast_guided_filter(guide, a0.data(), 4, 1e-5, 1, 4, on.data(), Fallback{true, 0.3, 0.8});
+  EXPECT_EQ(on, off);
+}
+
+// A wide soft ramp in the model's alpha, as it leaves around hair: 0 left of
+// x = 412, 1 right of x = 612.
+std::vector<float> soft_a0() {
+  std::vector<float> a0(size_t(kModelSize) * kModelSize);
+  for (size_t i = 0; i < a0.size(); ++i) a0[i] = std::clamp((float(i % kModelSize) - 412.0f) / 200.0f, 0.0f, 1.0f);
+  return a0;
+}
+
+TEST(SoftPass, BandWeightHugsTheUncertainBand) {
+  const auto band = band_weight(edge_a0().data(), 3, 4);
+  const auto at = [&](int x) { return band[size_t(500) * kModelSize + x]; };
+  // The band is x = 511..513 (0.25, 0.5, 0.75).
+  EXPECT_EQ(at(512), 1.0f);  // in it
+  EXPECT_EQ(at(508), 1.0f);  // within 3 pixels of it
+  EXPECT_GT(at(506), 0.0f);  // easing off over the next 3
+  EXPECT_LT(at(506), 1.0f);
+  EXPECT_EQ(at(504), 0.0f);  // clear of it
+  EXPECT_EQ(at(530), 0.0f);
+}
+
+TEST(SoftPass, SoftnessWeightTellsCrispFromSoft) {
+  const auto crisp = softness_weight(edge_a0().data(), 6, 0.3, 0.5, 4);
+  EXPECT_TRUE(std::all_of(crisp.begin(), crisp.end(), [](float v) { return v == 0; }));
+  const auto soft = softness_weight(soft_a0().data(), 6, 0.3, 0.5, 4);
+  EXPECT_EQ(soft[size_t(500) * kModelSize + 512], 1.0f);
+  EXPECT_EQ(soft[size_t(500) * kModelSize + 100], 0.0f);
+}
+
+// A flat guide has no contrast, so the contrast gate gives the plain alpha.
+TEST(SoftPass, ContrastGateFallsBackOnAFlatGuide) {
+  const int w = 256, h = 256;
+  Image flat = random_image(w, h, 3, 8, 1);
+  std::fill(flat.pixels.begin(), flat.pixels.end(), uint8_t(128));
+  const auto a0 = soft_a0();
+  std::vector<float> out(size_t(w) * h);
+  Fallback gate;
+  gate.contrast = true;
+  fast_guided_filter(flat, a0.data(), 8, 1e-4, 1, 4, out.data(), gate);
+  EXPECT_EQ(out, upsampled(a0, w, h));
+}
+
+// A crisp edge has no soft area, so the soft pass changes nothing.
+TEST(SoftPass, LeavesCrispEdgesAlone) {
+  const Image src = random_image(300, 200, 3, 8, 5);
+  const auto a0 = edge_a0();
+  Params off = default_params();
+  off.soft_pass = false;
+  EXPECT_EQ(refined_alpha(src, a0.data(), default_params(), false, 4), refined_alpha(src, a0.data(), off, false, 4));
+}
+
+// Deep inside a soft area the output is the soft pass alone.
+TEST(SoftPass, TakesOverWhereTheModelIsSoft) {
+  const int w = 300, h = 200;
+  const Image src = random_image(w, h, 3, 8, 5);
+  const auto a0 = soft_a0();
+  const Params& p = default_params();
+  const auto alpha = refined_alpha(src, a0.data(), p, false, 4);
+
+  Params soft_params = p;
+  soft_params.radius_1024 = p.soft_radius_1024;
+  const int long_side = std::max(w, h), s = subsample_factor(p, long_side);
+  const auto band = band_weight(a0.data(), p.band_radius, 4);
+  Fallback gate;
+  gate.contrast = true;
+  gate.contrast_low = p.contrast_low;
+  gate.contrast_high = p.contrast_high;
+  gate.band = band.data();
+  std::vector<float> soft(size_t(w) * h);
+  fast_guided_filter(src, a0.data(), radius_at_scale(soft_params, long_side, s), p.soft_eps, s, 4, soft.data(),
+                     gate);
+  const auto softness =
+      upsampled(softness_weight(a0.data(), p.softness_radius, p.softness_low, p.softness_high, 4), w, h);
+  int checked = 0;
+  for (size_t i = 0; i < alpha.size(); ++i) {
+    if (softness[i] != 1.0f) continue;
+    ASSERT_EQ(alpha[i], std::clamp(soft[i], 0.0f, 1.0f)) << i;
+    ++checked;
+  }
+  EXPECT_GT(checked, w * h / 10);
+}
+
 TEST(BoxBlur, MatchesCv2Semantics) {
   for (auto [w, h] : {std::pair{23, 17}, {5, 4}, {1, 9}}) {
     std::vector<float> in(size_t(w) * h);
@@ -224,16 +361,19 @@ TEST(Refine, MatchesPythonReference) {
   ASSERT_FALSE(cases.empty());
   for (const auto& line : cases) {
     std::istringstream in(line);
-    std::string name, file, pset;
+    std::string name, file, pset, mode;
     int bits = 0;
-    in >> name >> file >> pset >> bits;
+    in >> name >> file >> pset >> bits >> mode;
     SCOPED_TRACE(line);
+    ASSERT_TRUE(mode == "full" || mode == "colors");
+    const Refine refine = mode == "full" ? Refine::Full : Refine::Colors;
     const Image src = decode_file(golden::path("refine/" + file), DecodeOptions());
     const auto a0 = golden::read_f32(golden::path("refine/" + name + ".a0.f32"));
     const Params params = params_from(golden::path("refine/" + pset + ".json"));
-    const std::string tag = name + "_" + pset + (bits ? "_d" + std::to_string(bits) : "");
+    const std::string tag =
+        name + "_" + pset + (bits ? "_d" + std::to_string(bits) : "") + (mode == "full" ? "" : "_" + mode);
 
-    const auto alpha = refined_alpha(src, a0.data(), params, false, 4);
+    const auto alpha = refined_alpha(src, a0.data(), params, refine != Refine::Full, 4);
     const auto want_alpha = golden::read_f32(golden::path("refine/" + tag + ".alpha.f32"));
     ASSERT_EQ(alpha.size(), want_alpha.size());
     double sum = 0, worst = 0;
@@ -246,6 +386,7 @@ TEST(Refine, MatchesPythonReference) {
 
     RenderOptions options;
     options.bits = bits ? bits : src.bits;
+    options.refine = refine;
     options.threads = 4;
     const Image want = decode_file(golden::path("refine/" + tag + ".png"), DecodeOptions());
     std::vector<uint8_t> got;

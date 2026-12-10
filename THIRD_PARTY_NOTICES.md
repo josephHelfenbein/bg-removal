@@ -2,20 +2,24 @@
 
 bgremove is built on the software and model below. The Linux release tarball
 contains bgremove itself and ONNX Runtime's libraries; ONNX Runtime's own notices for
-the code it includes are in `onnxruntime-ThirdPartyNotices.txt` next to this file. The
-image libraries and libcurl are the system's, linked at run time. The model files are
-not in the tarball: `bgremove download-model` fetches them.
+the code it includes are in `onnxruntime-ThirdPartyNotices.txt` next to this file. On
+Linux the image libraries and libcurl are the system's, linked at run time. The macOS
+tarball also ships the image libraries in `lib/`, copied from Homebrew, with libtiff's
+zstd and liblzma; libcurl is the one macOS comes with. The model files are not in
+either tarball: `bgremove download-model` fetches them.
 
 | Component | Version | License | How bgremove uses it |
 | --- | --- | --- | --- |
 | BiRefNet weights (`ZhengPeng7/BiRefNet`, `ZhengPeng7/BiRefNet_lite`) | revisions in `tools/MODEL.lock` | MIT | converted to ONNX, downloaded by `download-model` |
 | ONNX Runtime | 1.32.0 | MIT | shipped in `lib/` |
-| libjpeg-turbo | 3.2.0 | IJG, BSD-3-Clause, zlib | system library |
-| libspng | 0.7.4 | BSD-2-Clause | system library |
-| libwebp, libwebpmux | 1.6.0 | BSD-3-Clause | system library |
-| libtiff | 4.7.2 | libtiff (BSD-style) | system library |
-| Little CMS | 2.19 | MIT | system library |
-| zlib-ng | 2.3.3 | zlib | system library |
+| libjpeg-turbo | 3.2.0 | IJG, BSD-3-Clause, zlib | system library; shipped in `lib/` on macOS |
+| libspng | 0.7.4 | BSD-2-Clause | system library; shipped in `lib/` on macOS |
+| libwebp, libwebpmux, libsharpyuv | 1.6.0 | BSD-3-Clause | system library; shipped in `lib/` on macOS |
+| libtiff | 4.7.2 | libtiff (BSD-style) | system library; shipped in `lib/` on macOS |
+| Little CMS | 2.19 | MIT | system library; shipped in `lib/` on macOS |
+| zlib-ng | 2.3.3 | zlib | system library; shipped in `lib/` on macOS |
+| zstd | 1.5.7 | BSD-3-Clause (chosen of BSD-3-Clause or GPL-2.0) | libtiff's; shipped in `lib/` on macOS |
+| liblzma (XZ Utils) | 5.8 | 0BSD | libtiff's; shipped in `lib/` on macOS |
 | libcurl | 8.22.0 | curl (MIT-style) | system library, `download-model` only |
 | CUDA, cuDNN, TensorRT | 13.x, 9.x, 10.14 | NVIDIA proprietary | not shipped; installed by the user |
 
@@ -667,6 +671,57 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+```
+
+## zstd
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## liblzma (XZ Utils)
+
+```
+Permission to use, copy, modify, and/or distribute this
+software for any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL
+THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
 ## libcurl

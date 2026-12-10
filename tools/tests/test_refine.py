@@ -119,6 +119,96 @@ def test_flat_guide_just_blurs_p():
     assert np.abs(q - expected).max() < 1e-5
 
 
+def edge_a0():
+    """A vertical edge in the model's alpha, 0 on the left and 1 on the right."""
+    x = np.arange(1024)
+    return np.ascontiguousarray(np.broadcast_to(np.clip((x - 510) / 4, 0, 1), (1024, 1024))).astype(np.float32)
+
+
+def test_fallback_keeps_edges_the_guide_cant_see():
+    # A flat guide can't explain the edge, so the filter alone blurs it and
+    # the fallback brings back the plain upsampled alpha.
+    a0 = edge_a0()
+    I = np.full((256, 256, 3), 0.5, np.float32)
+    plain = rr.bilinear_resize(a0, 256, 256)
+    for r in (2, 8):
+        off = rr.fast_guided_filter(I, a0, r, 1e-5, 1)
+        on = rr.fast_guided_filter(I, a0, r, 1e-5, 1, fallback=(0.3, 0.8))
+        assert np.abs(off - plain).max() > 0.3
+        assert np.abs(on - plain).max() < 0.1
+
+
+def test_fallback_leaves_explained_alpha_alone():
+    # The guide is the alpha itself, so every window's fit explains it.
+    a0 = edge_a0()
+    plain = rr.bilinear_resize(a0, 256, 256)
+    I = np.repeat((plain * 0.8 + 0.1)[..., None], 3, axis=2)
+    off = rr.fast_guided_filter(I, a0, 4, 1e-5, 1)
+    on = rr.fast_guided_filter(I, a0, 4, 1e-5, 1, fallback=(0.3, 0.8))
+    assert np.array_equal(on, off)
+
+
+def soft_a0():
+    """A wide soft ramp, as the model leaves around hair."""
+    return np.tile(np.clip((np.arange(1024) - 412) / 200, 0, 1).astype(np.float32), (1024, 1))
+
+
+def test_band_weight_hugs_the_uncertain_band():
+    band = rr.band_weight(edge_a0(), 3)[500]  # the band is x = 511..513
+    assert band[512] == 1 and band[508] == 1
+    assert 0 < band[506] < 1
+    assert band[504] == 0 and band[530] == 0
+
+
+def test_softness_weight_tells_crisp_from_soft():
+    assert (rr.softness_weight(edge_a0(), 6, 0.3, 0.5) == 0).all()
+    soft = rr.softness_weight(soft_a0(), 6, 0.3, 0.5)
+    assert soft[500, 512] == 1 and soft[500, 100] == 0
+
+
+def test_contrast_gate_falls_back_on_a_flat_guide():
+    a0 = soft_a0()
+    I = np.full((256, 256, 3), 0.5, np.float32)
+    out = rr.fast_guided_filter(I, a0, 8, 1e-4, 1, contrast=(0.003, 0.03))
+    assert np.array_equal(out, rr.bilinear_resize(a0, 256, 256))
+
+
+def test_soft_pass_leaves_crisp_edges_alone():
+    I = rr.guide_image(make_source(8, 3))
+    params = common.load_params()
+    a0 = edge_a0()
+    on = rr.guided_alpha(I, a0, params, 48)
+    off = rr.guided_alpha(I, a0, dict(params, soft_pass=False), 48)
+    assert np.array_equal(on, off)
+
+
+def test_soft_pass_takes_over_where_the_model_is_soft():
+    I = rr.guide_image(make_source(8, 3))
+    params = common.load_params()
+    a0 = soft_a0()
+    alpha = rr.guided_alpha(I, a0, params, 48)
+    r = rr.radius_at_scale(dict(params, radius_1024=params["soft_radius_1024"]), 48, 1)
+    soft = rr.fast_guided_filter(I, a0, r, params["soft_eps"], 1,
+                                 contrast=(params["contrast_low"], params["contrast_high"]),
+                                 band=rr.band_weight(a0, params["band_radius"]))
+    w = rr.bilinear_resize(rr.softness_weight(a0, params["softness_radius"], params["softness_low"],
+                                              params["softness_high"]), 48, 40)
+    assert (w == 1).sum() > 100
+    assert np.array_equal(alpha[w == 1], soft[w == 1])
+
+
+def test_refine_colors_has_plain_alpha_and_estimated_colors():
+    src = make_source(8, 3)
+    params = common.load_params()
+    a0 = soft_a0()  # wide enough to leave edge pixels in a 40-pixel-wide image
+    alpha, F, aq = rr.refine(src, a0, params, plain_alpha=True)
+    plain, _, _ = rr.refine(src, a0, params, no_refine=True)
+    assert np.array_equal(alpha, plain)
+    band = (aq > 0) & (aq < 255)
+    assert band.any()
+    assert not np.array_equal(F[band], rr.guide_image(src)[band])
+
+
 def test_solve_near_singular_matches_linalg():
     rng = np.random.default_rng(5)
     n = 500

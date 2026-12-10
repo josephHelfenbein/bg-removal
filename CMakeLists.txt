@@ -57,7 +57,11 @@ if(BGREMOVE_ENABLE_TENSORRT)
     list(APPEND CMAKE_BUILD_RPATH ${TENSORRT_ROOT}/lib)
   endif()
 endif()
-set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+if(APPLE)
+  set(CMAKE_INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+else()
+  set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+endif()
 
 # The tuned settings and the model hash are baked in at build time.
 # Reconfigure when either file changes.
@@ -128,10 +132,12 @@ target_compile_definitions(bgremove PRIVATE BGREMOVE_VERSION="${PROJECT_VERSION}
 
 # cmake --install: the binary, and with ONNXRUNTIME_ROOT the ONNX Runtime
 # libraries it was built against, providers included (ONNX Runtime loads them
-# from its own folder). CUDA, cuDNN and TensorRT stay the system's.
+# from its own folder). CUDA, cuDNN and TensorRT stay the system's. On macOS,
+# tools/package_macos.sh adds the image libraries afterwards.
 install(TARGETS bgremove RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(ONNXRUNTIME_ROOT)
-  file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so)
+  file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so
+       ${ONNXRUNTIME_ROOT}/lib/libonnxruntime*.dylib)
   install(FILES ${ort_libs} DESTINATION ${CMAKE_INSTALL_LIBDIR})
   install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME onnxruntime-LICENSE.txt)
   install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}

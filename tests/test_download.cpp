@@ -129,14 +129,21 @@ class Download : public ::testing::Test {
     if (!fs::exists(BGREMOVE_TEST_MODEL_LITE)) GTEST_SKIP() << "no lite model at " << BGREMOVE_TEST_MODEL_LITE;
     dir_ = fs::temp_directory_path() / ("bgremove_download_" + std::to_string(::getpid()));
     fs::remove_all(dir_);
+    // download() points both HOME and XDG_CACHE_HOME at dir_, so the cache is
+    // under dir_ whichever one this platform uses.
+#if defined(__APPLE__)
+    models_ = dir_ / "Library" / "Caches" / "bgremove" / "models";
+#else
     models_ = dir_ / "bgremove" / "models";
+#endif
     model_ = models_ / fs::path(BGREMOVE_TEST_MODEL_LITE).filename();
   }
   void TearDown() override { fs::remove_all(dir_); }
 
   int download(const std::string& url) const {
-    const std::string cmd = "XDG_CACHE_HOME='" + dir_.string() + "' BGREMOVE_MODEL_URL='" + url + "' '" +
-                            BGREMOVE_EXE + "' download-model lite >/dev/null 2>&1";
+    const std::string cmd = "HOME='" + dir_.string() + "' XDG_CACHE_HOME='" + dir_.string() +
+                            "' BGREMOVE_MODEL_URL='" + url + "' '" + BGREMOVE_EXE +
+                            "' download-model lite >/dev/null 2>&1";
     const int status = std::system(cmd.c_str());
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
   }

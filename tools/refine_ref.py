@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Reference refine (spec section 5), run on A0 cached by infer_ref.py.
 
-Fast guided filter on the full-res image, source alpha and snapping,
-foreground colors in the edge band, then compose and write a PNG.
+Fast guided filter on the full-res image (with the fallback to the plain
+upsampled alpha and the soft pass for hair if params ask for them), source
+alpha and snapping, foreground colors in the edge band, then compose and
+write a PNG.
 
-    refine_ref.py IMAGE... -o OUT_DIR [--no-refine] [--foreground multilevel] [--depth 16]
+    refine_ref.py IMAGE... -o OUT_DIR [--refine full|colors|none] [--no-refine]
+                  [--foreground multilevel] [--depth 16]
 """
 from __future__ import annotations
 
@@ -109,14 +112,36 @@ def solve_ab(mean_I, mean_p, corr_II, corr_Ip, eps: float):
     return a, mean_p - (a * mean_I).sum(axis=-1)
 
 
-def guided_filter_coeffs(I: np.ndarray, p: np.ndarray, r: int, eps: float):
-    """Box-filtered a and b on the subsampled guide."""
+# The flat-alpha term in the fallback's R^2: a window whose alpha doesn't vary
+# counts as fully explained, without a threshold.
+FLAT_VARIANCE = 1e-6
+
+
+def guided_filter_coeffs(I: np.ndarray, p: np.ndarray, r: int, eps: float, with_r2: bool = False,
+                         with_contrast: bool = False):
+    """Box-filtered a and b on the subsampled guide; with with_r2 the
+    box-filtered R^2 of each window's linear fit,
+    (a . cov(I, p) + FLAT_VARIANCE) / (var(p) + FLAT_VARIANCE) clamped to [0, 1];
+    and with with_contrast the box-filtered contrast of the guide, tr(Sigma)."""
     I = I.astype(np.float64)
     p = p.astype(np.float64)
     pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
     corr_II = box_mean(np.stack([I[..., i] * I[..., j] for i, j in pairs], axis=-1), r)
-    a, b = solve_ab(box_mean(I, r), box_mean(p, r), corr_II, box_mean(I * p[..., None], r), eps)
-    return box_mean(a, r).astype(np.float32), box_mean(b, r).astype(np.float32)
+    mean_I, mean_p, corr_Ip = box_mean(I, r), box_mean(p, r), box_mean(I * p[..., None], r)
+    a, b = solve_ab(mean_I, mean_p, corr_II, corr_Ip, eps)
+    coeffs = [box_mean(a, r).astype(np.float32), box_mean(b, r).astype(np.float32)]
+    if with_r2:
+        cov = corr_Ip - mean_I * mean_p[..., None]
+        explained = a[..., 0] * cov[..., 0] + a[..., 1] * cov[..., 1] + a[..., 2] * cov[..., 2]
+        var_p = box_mean(p * p, r) - mean_p * mean_p
+        r2 = np.clip((explained + FLAT_VARIANCE) / (var_p + FLAT_VARIANCE), 0, 1)
+        coeffs.append(box_mean(r2, r).astype(np.float32))
+    if with_contrast:
+        mr, mg, mb = mean_I[..., 0], mean_I[..., 1], mean_I[..., 2]
+        trace = (corr_II[..., 0] - mr * mr) + (corr_II[..., 3] - mg * mg) + (corr_II[..., 5] - mb * mb)
+        trace = np.maximum(0.0, trace)
+        coeffs.append(box_mean(trace, r).astype(np.float32))
+    return tuple(coeffs)
 
 
 def subsample_factor(params: dict, long_side: int) -> int:
@@ -132,16 +157,34 @@ def radius_at_scale(params: dict, long_side: int, s: int) -> int:
 
 
 def fast_guided_filter(I: np.ndarray, a0: np.ndarray, r: int, eps: float, s: int,
-                       strip_rows: int = STRIP_ROWS) -> np.ndarray:
+                       strip_rows: int = STRIP_ROWS,
+                       fallback: Optional[tuple[float, float]] = None,
+                       contrast: Optional[tuple[float, float]] = None,
+                       band: Optional[np.ndarray] = None) -> np.ndarray:
     """He & Sun 2015, Algorithm 2, with a color guide.
 
     I is the full-res guide (H x W x 3, float32 in [0, 1]), a0 the model's
-    alpha and r the radius at the subsampled scale.
+    alpha and r the radius at the subsampled scale. The output can blend
+    toward the plain upsampled a0, alpha = w * filtered + (1 - w) * plain, with
+    w the product of the gates given: fallback = (low, high) maps the fit's
+    R^2 to [0, 1]; contrast = (low, high) does the same for the guide's
+    contrast, tr(Sigma); band is a weight on a0's grid (band_weight),
+    upsampled like a0. The main pass uses fallback, the soft pass the other two.
     """
     h, w = I.shape[:2]
     I_sub = box_downsample(I, s)
     p_sub = bilinear_resize(a0, I_sub.shape[0], I_sub.shape[1])
-    mean_a, mean_b = guided_filter_coeffs(I_sub, p_sub, r, eps)
+    coeffs = guided_filter_coeffs(I_sub, p_sub, r, eps, with_r2=fallback is not None,
+                                  with_contrast=contrast is not None)
+    mean_a, mean_b = coeffs[:2]
+    gated = fallback is not None or contrast is not None or band is not None
+    if gated:
+        plain = bilinear_resize(a0, h, w)
+    if fallback is not None:
+        low, span = np.float32(fallback[0]), np.float32(fallback[1] - fallback[0])
+    if contrast is not None:
+        c_low, c_span = np.float32(contrast[0]), np.float32(contrast[1] - contrast[0])
+    band_full = bilinear_resize(band, h, w) if band is not None else None
 
     # Subsampled pixel j covers full-res pixels [j*s, (j+1)*s).
     xs = (np.arange(w) + 0.5) / s - 0.5
@@ -150,8 +193,60 @@ def fast_guided_filter(I: np.ndarray, a0: np.ndarray, r: int, eps: float, s: int
         y1 = min(h, y0 + strip_rows)
         ys = (np.arange(y0, y1) + 0.5) / s - 0.5
         q = (bilinear_sample(mean_a, ys, xs) * I[y0:y1]).sum(axis=-1) + bilinear_sample(mean_b, ys, xs)
-        alpha[y0:y1] = np.clip(q, 0, 1)
+        q = np.clip(q, 0, 1)
+        if gated:
+            # Each gate multiplies in; C++ starts from w = 1, and 1 * x == x.
+            wgt = None
+            if fallback is not None:
+                wgt = np.clip((bilinear_sample(coeffs[2], ys, xs) - low) / span, 0, 1)
+            if contrast is not None:
+                c = np.clip((bilinear_sample(coeffs[-1], ys, xs) - c_low) / c_span, 0, 1)
+                wgt = c if wgt is None else wgt * c
+            if band_full is not None:
+                wgt = band_full[y0:y1] if wgt is None else wgt * band_full[y0:y1]
+            q = wgt * q + (1 - wgt) * plain[y0:y1]
+        alpha[y0:y1] = q
     return alpha
+
+
+def fallback_of(params: dict) -> Optional[tuple[float, float]]:
+    """(fallback_low, fallback_high) if params turn the fallback on, else None."""
+    return (params["fallback_low"], params["fallback_high"]) if params.get("fallback") else None
+
+
+def band_weight(a0: np.ndarray, k: int) -> np.ndarray:
+    """1 within k pixels of where 0.02 < a0 < 0.98, easing to 0 over another k,
+    on a0's grid."""
+    u = ((a0 > np.float32(0.02)) & (a0 < np.float32(0.98))).astype(np.float64)
+    near = (box_mean(u, k) > 0).astype(np.float64)  # sums of 0s and 1s are exact
+    return np.clip(box_mean(near, k) * 2, 0, 1).astype(np.float32)
+
+
+def softness_weight(a0: np.ndarray, k: int, low: float, high: float) -> np.ndarray:
+    """The fraction of pixels with 0.05 < a0 < 0.95 within k, mapped from
+    [low, high] to [0, 1], on a0's grid: 0 on a crisp transition, 1 where the
+    model left a wide area in between (hair)."""
+    u = ((a0 > np.float32(0.05)) & (a0 < np.float32(0.95))).astype(np.float64)
+    return np.clip((box_mean(u, k) - low) / (high - low), 0, 1).astype(np.float32)
+
+
+def guided_alpha(I: np.ndarray, a0: np.ndarray, params: dict, long_side: int) -> np.ndarray:
+    """The filtered alpha before source alpha and snapping: the main pass, then
+    where the model's alpha is soft, the soft pass blended in by softness."""
+    s = subsample_factor(params, long_side)
+    alpha = fast_guided_filter(I, a0, radius_at_scale(params, long_side, s), params["eps"], s,
+                               fallback=fallback_of(params))
+    if not params.get("soft_pass"):
+        return alpha
+    softness = softness_weight(a0, params["softness_radius"], params["softness_low"], params["softness_high"])
+    if not (softness > 0).any():
+        return alpha
+    soft_params = dict(params, radius_1024=params["soft_radius_1024"])
+    soft = fast_guided_filter(I, a0, radius_at_scale(soft_params, long_side, s), params["soft_eps"], s,
+                              contrast=(params["contrast_low"], params["contrast_high"]),
+                              band=band_weight(a0, params["band_radius"]))
+    w = bilinear_resize(softness, *alpha.shape)
+    return w * soft + (1 - w) * alpha
 
 
 def apply_source_alpha_and_snap(alpha, src_alpha, maxval: int, tau0: float, tau1: float) -> np.ndarray:
@@ -233,15 +328,15 @@ def guide_image(src: common.Source) -> np.ndarray:
     return np.repeat(I, 3, axis=2) if I.shape[2] == 1 else I
 
 
-def refine_alpha(src: common.Source, a0: np.ndarray, params: dict, no_refine: bool = False,
+def refine_alpha(src: common.Source, a0: np.ndarray, params: dict, plain_alpha: bool = False,
                  I: Optional[np.ndarray] = None) -> np.ndarray:
-    if no_refine:
+    """The refined alpha, or with plain_alpha (--refine colors and none) the
+    plain upsampled one, then source alpha and snapping."""
+    if plain_alpha:
         alpha = np.clip(bilinear_resize(a0, src.height, src.width), 0, 1)
     else:
         I = guide_image(src) if I is None else I
-        long_side = max(src.height, src.width)
-        s = subsample_factor(params, long_side)
-        alpha = fast_guided_filter(I, a0, radius_at_scale(params, long_side, s), params["eps"], s)
+        alpha = guided_alpha(I, a0, params, max(src.height, src.width))
     return apply_source_alpha_and_snap(alpha, src.alpha, src.maxval, params["tau0"], params["tau1"])
 
 
@@ -251,10 +346,11 @@ def quantize_alpha(alpha: np.ndarray, maxval: int) -> np.ndarray:
 
 
 def refine(src: common.Source, a0: np.ndarray, params: dict, no_refine: bool = False,
-           method: Optional[str] = None, out_bits: Optional[int] = None):
-    """Returns (alpha, F, alpha_q) for one image."""
+           method: Optional[str] = None, out_bits: Optional[int] = None, plain_alpha: bool = False):
+    """Returns (alpha, F, alpha_q) for one image. no_refine is --refine none;
+    plain_alpha alone is --refine colors (plain alpha, estimated colors)."""
     I = guide_image(src)
-    alpha = refine_alpha(src, a0, params, no_refine, I)
+    alpha = refine_alpha(src, a0, params, plain_alpha=no_refine or plain_alpha, I=I)
     M = 65535 if (out_bits or src.bits) == 16 else 255
     aq = quantize_alpha(alpha, M)
     if no_refine:
@@ -289,7 +385,8 @@ def main() -> int:
     ap.add_argument("inputs", nargs="+", type=Path)
     ap.add_argument("-o", "--output", type=Path, required=True, help="output directory")
     ap.add_argument("--params", type=Path)
-    ap.add_argument("--no-refine", action="store_true")
+    ap.add_argument("--refine", choices=["full", "colors", "none"], default="full")
+    ap.add_argument("--no-refine", action="store_true", help="the same as --refine none")
     ap.add_argument("--foreground", choices=["blur_fusion", "multilevel"])
     ap.add_argument("--depth", type=int, choices=[8, 16])
     args = ap.parse_args()
@@ -299,7 +396,8 @@ def main() -> int:
     for path in args.inputs:
         t0 = time.perf_counter()
         src = common.decode(path)
-        _, F, aq = refine(src, common.load_cached_a0(path), params, args.no_refine, args.foreground, args.depth)
+        _, F, aq = refine(src, common.load_cached_a0(path), params, args.no_refine or args.refine == "none",
+                          args.foreground, args.depth, plain_alpha=args.refine == "colors")
         out = compose(src, F, aq, args.depth)
         dst = args.output / f"{path.stem}_nobg.png"
         common.write_png(dst, out, icc=src.icc, exif=common.exif_with_orientation_1(src.exif),

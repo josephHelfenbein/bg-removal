@@ -1,5 +1,6 @@
 #pragma once
 
+#include <exception>
 #include <stdexcept>
 #include <string>
 
@@ -21,6 +22,13 @@ class Error : public std::runtime_error {
 
  private:
   ErrorKind kind_;
+};
+
+// Thrown when a cancel flag stops work in progress, as the desktop app does
+// when a new image arrives. Not an Error: it has no exit code.
+class Cancelled : public std::exception {
+ public:
+  const char* what() const noexcept override { return "cancelled"; }
 };
 
 }  // namespace bgremove

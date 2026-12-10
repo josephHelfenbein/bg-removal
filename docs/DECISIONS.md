@@ -764,3 +764,31 @@ thresholds were picked by looking at these seven photos, so they're the first th
 the radii, soft_eps and the contrast and softness ranges are in params.json. The soft
 pass costs a second filter pass and, at full size, a second float alpha buffer
 (200 MB at 50 MP).
+
+## 2026-12-10, Desktop app, phase 1: the in-memory API
+
+**The app gets a library API, and the CLI shares its steps.** A program that shows the
+result before saving it can't use `process_file`, which streams from file to file. The
+new `include/bgremove/remover.hpp` splits the work in two: `Remover::analyze` decodes
+an image and runs the model, keeping the session warm between images, and returns a
+`Matte` (the decoded source and the model's 1024x1024 alpha); `cutout` refines and
+composes it into an in-memory `Image`, and `save_cutout` writes that. Refining again
+in another mode or bit depth only needs the matte, not the model. The CLI's
+`prepare`/`finish` now go through the same decode, model input, output layout, output
+spec and write steps (`src/steps.hpp`), so the two can't drift: saving a cutout gives
+the bytes the CLI writes. A test checks this without the model on the golden refine
+images for every format, depth, mask and refine mode, and one with the model checks it
+against the `bgremove` binary on real images.
+
+**A cutout keeps the source's EXIF as found**, like a decoded `Image`, and saving sets
+its orientation to 1, as the CLI does. Saving a 16-bit cutout as WebP is refused
+(`Error(Output)`, from the writer) rather than converted; to get 8 bits, cut out again
+at 8 bits, which is what the CLI's `--format webp` does too, so the bytes still match.
+
+**Cancelling is a flag any thread can set.** `analyze` checks it between stages and
+during inference through a watcher thread that sets ONNX Runtime's terminate flag, so
+the run stops at its next node; `cutout` checks it between 256-row strips. Both throw
+`Cancelled`, which isn't an `Error` because it has no exit code. A run that's been
+terminated leaves the session usable: with the model, cancelling a quarter of the way
+in stopped well before a full run's time, and the next run's alpha was identical to an
+uncancelled one.

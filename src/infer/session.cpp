@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <stdexcept>
+#include <thread>
 
 #include "bgremove/error.hpp"
 #include "embedded.hpp"
@@ -296,14 +298,53 @@ Session::~Session() = default;
 
 Device Session::device() const { return impl_->device; }
 
-std::vector<float> Session::run(std::vector<float>& input) {
+namespace {
+
+// While it's alive, watches `cancel` from a thread of its own and sets ONNX
+// Runtime's terminate flag when it goes up; Run then fails at its next node.
+class CancelWatch {
+ public:
+  CancelWatch(const std::atomic<bool>* cancel, Ort::RunOptions& options) {
+    if (!cancel) return;
+    thread_ = std::thread([this, cancel, &options] {
+      while (!done_.load()) {
+        if (cancel->load()) {
+          options.SetTerminate();
+          return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    });
+  }
+  ~CancelWatch() {
+    done_.store(true);
+    if (thread_.joinable()) thread_.join();
+  }
+  CancelWatch(const CancelWatch&) = delete;
+  CancelWatch& operator=(const CancelWatch&) = delete;
+
+ private:
+  std::atomic<bool> done_{false};
+  std::thread thread_;
+};
+
+}  // namespace
+
+std::vector<float> Session::run(std::vector<float>& input, const std::atomic<bool>* cancel) {
+  if (cancel && cancel->load()) throw Cancelled();
   const std::vector<int64_t> shape{1, 3, kModelSize, kModelSize};
   try {
     auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     Ort::Value in = Ort::Value::CreateTensor<float>(mem, input.data(), input.size(), shape.data(), shape.size());
     const char* in_names[] = {impl_->input_name.c_str()};
     const char* out_names[] = {impl_->output_name.c_str()};
-    auto outputs = impl_->session.Run(Ort::RunOptions{nullptr}, in_names, &in, 1, out_names, 1);
+    Ort::RunOptions options;
+    std::vector<Ort::Value> outputs;
+    {
+      const CancelWatch watch(cancel, options);
+      outputs = impl_->session.Run(options, in_names, &in, 1, out_names, 1);
+    }
+    if (cancel && cancel->load()) throw Cancelled();
     const auto info = outputs[0].GetTensorTypeAndShapeInfo();
     if (info.GetElementCount() != size_t(kModelSize) * kModelSize) {
       model_error("model output has " + std::to_string(info.GetElementCount()) + " values, expected 1024x1024");
@@ -311,6 +352,7 @@ std::vector<float> Session::run(std::vector<float>& input) {
     const float* p = outputs[0].GetTensorData<float>();
     return std::vector<float>(p, p + info.GetElementCount());
   } catch (const Ort::Exception& e) {
+    if (cancel && cancel->load()) throw Cancelled();
     model_error(std::string("inference failed: ") + e.what());
   }
 }

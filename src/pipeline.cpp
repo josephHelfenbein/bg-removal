@@ -12,20 +12,17 @@
 #include "bgremove/error.hpp"
 #include "infer/gpu.hpp"
 #include "infer/postprocess.hpp"
-#include "infer/preprocess.hpp"
 #include "infer/session.hpp"
-#include "io/decode.hpp"
 #include "io/encode.hpp"
-#include "io/metadata.hpp"
 #include "parallel.hpp"
 #include "refine/render.hpp"
+#include "steps.hpp"
 
 namespace bgremove {
 namespace fs = std::filesystem;
 
 namespace {
 
-void print_warning(const std::string& message) { std::fprintf(stderr, "bgremove: warning: %s\n", message.c_str()); }
 void print_info(const std::string& message) { std::fprintf(stderr, "bgremove: %s\n", message.c_str()); }
 
 double peak_rss_mb() {
@@ -94,29 +91,17 @@ std::unique_ptr<Job> prepare(const std::string& input, const std::string& output
                              const Params& params, int threads) {
   auto job = std::make_unique<Job>();
   Stopwatch clock;
-  DecodeOptions decode_options;
-  decode_options.max_megapixels = options.max_megapixels;
-  decode_options.warn = print_warning;
-  job->src = decode_file(input, decode_options);
+  job->src = decode_input(input, options.max_megapixels);
   const Image& src = job->src;
   job->t.decode_ms = clock.lap();
 
   // Open the output before the slow part, so a bad path fails right away.
-  OutputSpec spec;
-  spec.path = output;
-  spec.format = options.format;
-  spec.width = src.width;
-  spec.height = src.height;
-  spec.samples = options.mask_only ? 1 : src.channels + 1;
-  spec.bits = options.depth ? options.depth : options.format == OutputFormat::Webp ? 8 : src.bits;
-  spec.icc = src.icc;
-  spec.exif = exif_with_orientation(src.exif, 1);
-  spec.level = params.png_level;
-  spec.threads = threads;
-  job->bits = spec.bits;
-  job->writer = open_writer(spec, print_warning);
+  const int bits = options.depth ? options.depth : options.format == OutputFormat::Webp ? 8 : src.bits;
+  const Image layout = cutout_layout(src, options.mask_only, bits);
+  job->bits = layout.bits;
+  job->writer = open_writer(output_spec(layout, output, options.format, params.png_level, threads), print_warning);
 
-  job->input = model_tensor(model_image(src, threads, print_warning));
+  job->input = model_input(src, threads);
   job->t.preprocess_ms = clock.lap();
   return job;
 }
@@ -131,9 +116,7 @@ void finish(Job& job, std::vector<float>& logits, const Options& options, const 
   render_options.refine = options.refine;
   render_options.threads = threads;
   RenderTimings render_timings;
-  render(job.src, logits.data(), params, render_options, [&](const uint8_t* row) { job.writer->write_row(row); },
-         &render_timings);
-  job.writer->finish();
+  stream_cutout(job.src, logits.data(), params, render_options, *job.writer, &render_timings);
   job.t.alpha_ms = render_timings.alpha_ms;
   job.t.foreground_ms = render_timings.foreground_ms;
   job.t.compose_encode_ms = clock.lap() - job.t.alpha_ms - job.t.foreground_ms;

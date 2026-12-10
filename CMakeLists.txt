@@ -107,6 +107,8 @@ set(BGREMOVE_CORE_SOURCES
   src/refine/render.cpp
   src/params.cpp
   src/pipeline.cpp
+  src/remover.cpp
+  src/steps.cpp
   src/version.cpp
 )
 set(BGREMOVE_IO_LIBS PkgConfig::TURBOJPEG PkgConfig::SPNG PkgConfig::WEBP PkgConfig::TIFF
@@ -207,6 +209,7 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_params.cpp
     tests/test_preprocess.cpp
     tests/test_refine.cpp
+    tests/test_remover.cpp
     tests/test_sha256.cpp
     tests/test_version.cpp
   )

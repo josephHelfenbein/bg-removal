@@ -2,13 +2,20 @@
 // Python reference A0 and runs the CLI end to end.
 #include <gtest/gtest.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
+#include "bgremove/error.hpp"
+#include "bgremove/params.hpp"
+#include "bgremove/remover.hpp"
 #include "golden.hpp"
 #include "infer/postprocess.hpp"
 #include "infer/preprocess.hpp"
@@ -334,4 +341,49 @@ TEST(Model, BatchRecursiveMirrorsSubfolders) {
   EXPECT_TRUE(fs::exists(dir / "out" / "sub" / "png_gray8_nobg.png"));
   EXPECT_TRUE(fs::exists(dir / "out" / "sub" / "deeper" / "jpeg_orient6_nobg.png"));
   fs::remove_all(dir);
+}
+
+// The in-memory API writes the bytes the CLI writes for the same image.
+TEST(RemoverModel, MatchesTheCli) {
+  const fs::path dir = fs::temp_directory_path() / ("bgremove_remover_cli_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  RemoverConfig config;
+  config.model = BGREMOVE_TEST_MODEL;
+  Remover remover(config);
+  const Params& params = default_params();
+  for (const char* name : {"01_jpeg_exif6.jpg", "02_png16_p3.png"}) {
+    SCOPED_TRACE(name);
+    const std::string in = golden::path(std::string("synthetic/") + name);
+    const fs::path cli = dir / "cli.png", api = dir / "api.png";
+    ASSERT_EQ(run_cli("'" + in + "' -o '" + cli.string() + "' --overwrite --device cpu --model '" +
+                      BGREMOVE_TEST_MODEL + "'"),
+              0);
+    save_cutout(cutout(remover.analyze(in), params), api.string(), OutputFormat::Png, params.png_level);
+    EXPECT_EQ(golden::read_bytes(api.string()), golden::read_bytes(cli.string()));
+  }
+  fs::remove_all(dir);
+}
+
+// Cancelling stops inference early, and the session works normally after it.
+TEST(RemoverModel, CancelStopsInferenceAndTheSessionCarriesOn) {
+  RemoverConfig config;
+  config.model = BGREMOVE_TEST_MODEL;
+  Remover remover(config);
+  const std::string in = golden::path("synthetic/04_gray.png");
+  const Matte first = remover.analyze(in);
+  const double full_ms = first.timings.inference_ms;
+
+  std::atomic<bool> cancel{false};
+  std::thread trigger([&] {
+    std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(full_ms / 4));
+    cancel.store(true);
+  });
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_THROW(remover.analyze(in, {}, &cancel), Cancelled);
+  const double cancelled_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  trigger.join();
+  EXPECT_LT(cancelled_ms, full_ms * 0.75) << "full run " << full_ms << " ms";
+
+  EXPECT_EQ(remover.analyze(in).alpha, first.alpha);
 }

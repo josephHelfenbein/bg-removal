@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -57,7 +58,9 @@ class Session {
   Device device() const;  // the provider that was picked
 
   // Runs the 1x3x1024x1024 input and returns the raw logits, 1024 * 1024 floats.
-  std::vector<float> run(std::vector<float>& input);
+  // If `cancel` is set, from any thread, before or during the run, throws
+  // Cancelled; ONNX Runtime stops at its next node.
+  std::vector<float> run(std::vector<float>& input, const std::atomic<bool>* cancel = nullptr);
 
  private:
   struct Impl;

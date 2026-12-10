@@ -115,6 +115,10 @@ void render(const Image& src, const float* a0, const Params& params, const Rende
   const int threads = resolve_threads(options.threads);
   const int w = src.width, h = src.height;
   auto start = std::chrono::steady_clock::now();
+  const auto check_cancel = [&] {
+    if (options.cancel && options.cancel->load()) throw Cancelled();
+  };
+  check_cancel();
   const std::vector<float> alpha = refined_alpha(src, a0, params, options.refine != Refine::Full, threads);
   if (timings) timings->alpha_ms = ms_since(start);
 
@@ -129,6 +133,7 @@ void render(const Image& src, const float* a0, const Params& params, const Rende
   BlurFusionScratch scratch;
 
   for (int y0 = 0; y0 < h; y0 += kStripRows) {
+    check_cancel();
     const int y1 = std::min(h, y0 + kStripRows);
     const float* strip_alpha = &alpha[size_t(y0) * w];
     const float* strip_F = nullptr;

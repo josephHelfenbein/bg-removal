@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -29,6 +30,9 @@ struct RenderOptions {
   bool mask_only = false;
   Refine refine = Refine::Full;
   int threads = 0;
+  // If set, from any thread, render() throws Cancelled before refining or
+  // before the next strip.
+  const std::atomic<bool>* cancel = nullptr;
 };
 
 struct RenderTimings {

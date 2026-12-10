@@ -792,3 +792,48 @@ the run stops at its next node; `cutout` checks it between 256-row strips. Both 
 terminated leaves the session usable: with the model, cancelling a quarter of the way
 in stopped well before a full run's time, and the next run's alpha was identical to an
 uncancelled one.
+
+## 2026-12-10, Desktop app, phase 2: the window
+
+**Qt 6 Widgets, behind `BGREMOVE_GUI` (off by default).** The app is one window that
+shows one image, which Widgets does with less machinery than QML, and it keeps the app
+in C++ like the rest. CLI builds never need Qt; on macOS it's Homebrew's `qtbase`
+(6.12.1), which has Widgets and `macdeployqt` without the rest of Qt. The window's code
+is a static library, `bgremove_gui`, so the tests can drive it without the app bundle.
+
+**One worker thread owns the model.** `Worker` lives on a `QThread`, holds the
+`Remover`, and does everything slow: checking and loading the model, analyzing, cutting
+out, building the preview, saving. The window calls it with queued calls and hears back
+through signals, so it never blocks. Each image is a numbered job; `Worker::begin(job)`,
+called on the window's thread, raises the cancel flag at once, so a newer image stops
+the one running and the window ignores results from older jobs.
+
+**The preview is a separate, smaller copy.** The full-size cutout at the source's depth
+is what Save writes; the window shows an 8-bit copy at most 4096 pixels on its long
+side, scaled premultiplied (so transparent pixels don't darken the edges) and converted
+to sRGB from the source's ICC profile when it's an RGB profile Qt can read, so Display
+P3 photos look right. Saving a 16-bit cutout as WebP cuts out again at 8 bits, as the
+CLI does.
+
+**The model is found, then checked once.** In order: `BGREMOVE_APP_MODEL` (development
+and tests, unchecked), the copy bundled with the app, then the user's model cache. A
+bundled or cached file's SHA-256 is checked against `tools/MODEL.lock` and remembered in
+the app's settings by path, size and modification time, so the 929 MB file is hashed
+once, not on every launch.
+
+**No source preview while the model runs.** The window shows the file name and the
+stage instead of the image. Showing the source would mean decoding it a second time in
+the window (Qt can't read every format and bit depth the decoder does) or splitting
+`analyze` further; neither seemed worth it for the few seconds it takes.
+
+**Memory.** With the session kept warm the app sat at about 4.5 GB after a 1920x1280
+photo, much of it ONNX Runtime's arena. That's a follow-up: turning the arena off or
+shrinking it should help, but it affects the CLI's speed too and needs measuring.
+
+**Checked without a screen.** `tests/test_gui.cpp` (Qt Test, `QT_QPA_PLATFORM=offscreen`,
+needs the model) opens images the way a drop does, waits for the cutout, saves it and
+compares the file with the `bgremove` command's output for the same image (identical for
+a rotated JPEG and a 16-bit Display P3 PNG), and checks that an image opened mid-run
+replaces the one before it. `BGREMOVE_GUI_SNAPSHOT_DIR` saves a picture of the window
+for each image. The real app was launched on a photo from the build tree and ran, but
+the terminal can't capture the screen, so the pictures come from the offscreen test.

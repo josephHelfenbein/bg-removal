@@ -12,6 +12,7 @@ endif()
 
 option(BGREMOVE_BUILD_TESTS "Build the unit tests" ON)
 option(BGREMOVE_FUZZ "Build the libFuzzer targets (on macOS this needs Homebrew llvm)" OFF)
+option(BGREMOVE_GUI "Build BG Remove, the desktop app (needs Qt 6 Widgets)" OFF)
 # The GPU providers are compiled in only when asked for. They need an ONNX
 # Runtime built with them, such as Microsoft's GPU release.
 option(BGREMOVE_ENABLE_CUDA "Enable the ONNX Runtime CUDA execution provider" OFF)
@@ -148,6 +149,36 @@ endif()
 install(FILES README.md THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 target_compile_options(bgremove PRIVATE ${BGREMOVE_WARNINGS})
 
+# BG Remove, the desktop app. Its code is a library so the tests can drive the
+# window without the app bundle.
+if(BGREMOVE_GUI)
+  find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+  add_library(bgremove_gui STATIC
+    src/gui/app.cpp
+    src/gui/image_view.cpp
+    src/gui/main_window.cpp
+    src/gui/model_file.cpp
+    src/gui/preview.cpp
+    src/gui/worker.cpp
+  )
+  target_include_directories(bgremove_gui PUBLIC ${CMAKE_SOURCE_DIR}/src PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  target_link_libraries(bgremove_gui PUBLIC bgremove_core Qt6::Widgets)
+  target_compile_options(bgremove_gui PRIVATE ${BGREMOVE_WARNINGS})
+  set_target_properties(bgremove_gui PROPERTIES AUTOMOC ON)
+
+  qt_add_executable(bgremove_app MACOSX_BUNDLE src/gui/main.cpp)
+  set_target_properties(bgremove_app PROPERTIES
+    OUTPUT_NAME "BG Remove"
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/gui/Info.plist.in
+    MACOSX_BUNDLE_BUNDLE_NAME "BG Remove"
+    MACOSX_BUNDLE_GUI_IDENTIFIER com.josephhelfenbein.bgremove
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+  target_link_libraries(bgremove_app PRIVATE bgremove_gui)
+  set_target_properties(bgremove_app PROPERTIES AUTOMOC ON)
+  target_compile_options(bgremove_app PRIVATE ${BGREMOVE_WARNINGS})
+endif()
+
 if(BGREMOVE_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
@@ -213,6 +244,23 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_sha256.cpp
     tests/test_version.cpp
   )
+  # The app's window, driven without a screen. Needs the model too.
+  if(BGREMOVE_GUI)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(bgremove_gui_tests tests/test_gui.cpp)
+    target_link_libraries(bgremove_gui_tests PRIVATE bgremove_gui Qt6::Test)
+    set_target_properties(bgremove_gui_tests PROPERTIES AUTOMOC ON)
+    target_compile_options(bgremove_gui_tests PRIVATE ${BGREMOVE_WARNINGS})
+    target_compile_definitions(bgremove_gui_tests PRIVATE BGREMOVE_GOLDEN_DIR="${golden_dir}"
+                               BGREMOVE_EXE="$<TARGET_FILE:bgremove>")
+    add_dependencies(bgremove_gui_tests bgremove)
+    if(have_model)
+      add_test(NAME gui COMMAND bgremove_gui_tests)
+      set_tests_properties(gui PROPERTIES FIXTURES_REQUIRED golden
+                           ENVIRONMENT "QT_QPA_PLATFORM=offscreen;BGREMOVE_APP_MODEL=${BGREMOVE_TEST_MODEL}")
+    endif()
+  endif()
+
   # These need the 929 MB model and take a few minutes on CPU.
   if(have_model)
     bgremove_test(bgremove_model_tests tests/test_model.cpp)

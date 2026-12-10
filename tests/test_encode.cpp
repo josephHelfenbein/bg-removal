@@ -1,6 +1,7 @@
 // Each output format, written and read back: pixels, bit depth, ICC profile
 // and EXIF orientation.
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstring>
 #include <filesystem>
@@ -31,7 +32,11 @@ Image random_image(int w, int h, int samples, int bits, uint32_t seed) {
   return img;
 }
 
-std::string temp(const std::string& name) { return (fs::temp_directory_path() / name).string(); }
+// A temporary file of this test process's own: ctest runs each test as a
+// process, and several at once.
+std::string temp(const std::string& name) {
+  return (fs::temp_directory_path() / (std::to_string(::getpid()) + "_" + name)).string();
+}
 
 // Writes img and returns the file's bytes.
 std::vector<uint8_t> write_bytes(const Image& img, OutputFormat format, int level, int threads) {

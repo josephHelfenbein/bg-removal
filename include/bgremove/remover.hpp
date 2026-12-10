@@ -4,8 +4,10 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "bgremove/edits.hpp"
 #include "bgremove/image.hpp"
 #include "bgremove/params.hpp"
 #include "bgremove/pipeline.hpp"
@@ -71,14 +73,55 @@ struct CutoutOptions {
   bool mask_only = false;  // just the alpha, as a one-channel image
   int bits = 0;            // 8 or 16; 0 means the source's
   int threads = 0;         // 0 means all cores
+  const Edits* edits = nullptr;  // brush strokes on the alpha, the source's size; null for none
 };
 
 // Refines the matte and composes the cutout: the source's size, its color
 // channels plus straight alpha (just the alpha with mask_only), and its ICC
 // profile and EXIF. Doesn't need the model. Throws Error(BadArgs) for bad
-// options or params, and Cancelled if `cancel` goes up before it's done.
+// options or params (edits of another size, say), and Cancelled if `cancel`
+// goes up before it's done.
 Image cutout(const Matte& matte, const Params& params, const CutoutOptions& options = {},
              const std::atomic<bool>* cancel = nullptr);
+
+class Renderer;
+
+struct Rows {
+  int first = 0, last = 0;  // [first, last)
+  bool empty() const { return first >= last; }
+};
+
+// A cutout being edited with brush strokes. It refines the matte once and
+// keeps the refined alpha (4 bytes a pixel), so a change to the edits only
+// renders again the strips of rows it reaches, which for a stroke is a few
+// strips rather than the whole image. Whatever the edits went through on the
+// way, image() is what cutout() gives with the latest ones.
+class EditableCutout {
+ public:
+  // Refines and renders the cutout with options.edits, if any (and doesn't
+  // keep the pointer). `matte` must outlive it. Throws as cutout() does.
+  EditableCutout(const Matte& matte, const Params& params, const CutoutOptions& options = {},
+                 const std::atomic<bool>* cancel = nullptr);
+  ~EditableCutout();
+  EditableCutout(const EditableCutout&) = delete;
+  EditableCutout& operator=(const EditableCutout&) = delete;
+
+  const Image& image() const { return image_; }
+  const Edits& edits() const { return edits_; }  // the ones image() has
+
+  // Renders the cutout with `edits` in place of the ones it has, only where
+  // they differ, and returns the rows of image() that were rendered again
+  // (empty if the edits were the same). Throws Error(BadArgs) for edits of
+  // another size, and Cancelled if `cancel` goes up before it's done, which
+  // leaves image() partly updated until the next update.
+  Rows update(Edits edits, const std::atomic<bool>* cancel = nullptr);
+
+ private:
+  std::unique_ptr<Renderer> renderer_;
+  Image image_;
+  Edits edits_;
+  std::pair<int, int> unfinished_{0, 0};  // strips a cancelled update may have left with other edits
+};
 
 // Writes a cutout as `format`, with its ICC profile and its EXIF's orientation
 // set to 1. `level` is the zlib level for PNG and TIFF, the lossless preset

@@ -1,10 +1,15 @@
 // The in-memory API (bgremove/remover.hpp) against the CLI's streaming path:
-// the same matte and settings must give the same file bytes. No model is
-// needed; the mattes are the golden refine cases' stand-in alphas.
+// the same matte and settings must give the same file bytes; and an
+// EditableCutout, however its edits got there, against cutout() with the same
+// edits. No model is needed; the mattes are the golden refine cases' stand-in
+// alphas.
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <iostream>
+#include <thread>
 #include <filesystem>
 #include <set>
 #include <sstream>
@@ -160,3 +165,171 @@ TEST_F(RemoverApi, CancelStopsACutout) {
   const std::atomic<bool> cancel{true};
   EXPECT_THROW(cutout(mattes.front().second, default_params(), {}, &cancel), Cancelled);
 }
+
+namespace {
+
+Stroke stroke(Brush brush, std::vector<Point> points, double radius, double hardness = 0.5) {
+  Stroke s;
+  s.brush = brush;
+  s.points = std::move(points);
+  s.radius = radius;
+  s.hardness = hardness;
+  return s;
+}
+
+// The alpha sample of pixel (x, y) of a cutout with alpha.
+uint32_t alpha_at(const Image& cut, int x, int y) {
+  const size_t i = size_t(x) * cut.samples() + cut.samples() - 1;
+  return cut.bits == 16 ? cut.row<uint16_t>(y)[i] : cut.row<uint8_t>(y)[i];
+}
+
+// Whether rows [y0, y1) of two cutouts of the same layout are the same.
+bool same_rows(const Image& a, const Image& b, int y0, int y1) {
+  return std::equal(a.pixels.begin() + a.row_bytes() * y0, a.pixels.begin() + a.row_bytes() * y1,
+                    b.pixels.begin() + b.row_bytes() * y0);
+}
+
+}  // namespace
+
+TEST_F(RemoverApi, EmptyEditsChangeNothing) {
+  for (const auto& [name, matte] : golden_mattes()) {
+    SCOPED_TRACE(name);
+    const Image plain = cutout(matte, default_params());
+    const Edits none(matte.source.width, matte.source.height);
+    CutoutOptions o;
+    o.edits = &none;
+    EXPECT_EQ(cutout(matte, default_params(), o).pixels, plain.pixels);
+    EXPECT_EQ(EditableCutout(matte, default_params()).image().pixels, plain.pixels);
+  }
+}
+
+// Each update renders again only the strips the change reaches, and leaves
+// image() as cutout() makes it with those edits, through strokes, an undo
+// (going back to earlier edits) and a no-op.
+TEST_F(RemoverApi, AnEditableCutoutMatchesACutoutWithTheSameEdits) {
+  const auto mattes = golden_mattes();
+  ASSERT_FALSE(mattes.empty());
+  for (const auto& entry : mattes) {
+    const std::string& name = entry.first;  // not a structured binding: the lambda captures it
+    const Matte& matte = entry.second;
+    const int w = matte.source.width, h = matte.source.height;
+    CutoutOptions o;
+    o.threads = 3;
+    EditableCutout editable(matte, default_params(), o);
+    const auto check = [&](const Edits& edits, const std::string& what) {
+      SCOPED_TRACE(name + ", " + what);
+      const Image before = editable.image();
+      const Rows rows = editable.update(edits);
+      CutoutOptions with = o;
+      with.edits = &edits;
+      const Image want = cutout(matte, default_params(), with);
+      EXPECT_EQ(editable.image().pixels, want.pixels);
+      EXPECT_TRUE(same_rows(before, want, 0, rows.first));
+      EXPECT_TRUE(same_rows(before, want, rows.last, h));
+      return rows;
+    };
+
+    Edits edits(w, h);
+    // A short erase near the top reaches the first strips, not the bottom.
+    edits.paint(stroke(Brush::Erase, {{w * 0.3, 40.0}, {w * 0.6, 60.0}}, 25));
+    const Edits one_stroke = edits;
+    const Rows first = check(edits, "an erase");
+    EXPECT_EQ(first.first, 0);
+    EXPECT_LT(first.last, h);
+    // A soft restore lower down, across the subject's edge.
+    edits.paint(stroke(Brush::Restore, {{w * 0.5, h * 0.7}, {w * 0.9, h * 0.75}}, 60, 0.2));
+    const Rows second = check(edits, "a restore");
+    EXPECT_GT(second.first, 0);
+    EXPECT_TRUE(check(edits, "the same edits again").empty());
+    check(one_stroke, "an undo");
+    check(Edits(w, h), "undoing everything");
+  }
+}
+
+TEST_F(RemoverApi, ErasedIsTransparentAndRestoredIsOpaque) {
+  for (const auto& [name, matte] : golden_mattes()) {
+    SCOPED_TRACE(name);
+    const Image& src = matte.source;
+    Edits edits(src.width, src.height);
+    edits.paint(stroke(Brush::Erase, {{20.5, 20.5}}, 10, 1));
+    edits.paint(stroke(Brush::Restore, {{src.width - 20.5, src.height - 20.5}}, 10, 1));
+    CutoutOptions o;
+    o.edits = &edits;
+    const Image cut = cutout(matte, default_params(), o);
+    EXPECT_EQ(alpha_at(cut, 20, 20), 0u);
+    // Restored as far as the source's own alpha lets it.
+    const uint32_t opaque = src.has_alpha ? alpha_at(src, src.width - 21, src.height - 21) : uint32_t(src.maxval());
+    EXPECT_EQ(alpha_at(cut, src.width - 21, src.height - 21), opaque);
+  }
+}
+
+// Without blur fusion (mask only, or no refinement) a strip reads only its own
+// rows; the result still matches.
+TEST_F(RemoverApi, EditsWorkWithoutForegroundColors) {
+  const auto mattes = golden_mattes();
+  ASSERT_FALSE(mattes.empty());
+  const Matte& matte = mattes.front().second;
+  Edits edits(matte.source.width, matte.source.height);
+  edits.paint(stroke(Brush::Erase, {{100, 300}, {400, 320}}, 30));
+  for (const bool mask_only : {true, false}) {
+    CutoutOptions o;
+    o.mask_only = mask_only;
+    o.refine = mask_only ? Refine::Full : Refine::None;
+    EditableCutout editable(matte, default_params(), o);
+    const Rows rows = editable.update(edits);
+    EXPECT_EQ(rows.first, 256);  // just the strip the stroke is in
+    EXPECT_EQ(rows.last, 512);
+    o.edits = &edits;
+    EXPECT_EQ(editable.image().pixels, cutout(matte, default_params(), o).pixels) << mask_only;
+  }
+}
+
+// An update cancelled partway leaves some strips with the edits it was
+// given; the next update, whatever its edits, renders them again. The cancel
+// comes from another thread after a growing delay until one lands partway.
+TEST_F(RemoverApi, AnUpdateAfterACancelledOneCatchesUp) {
+  const auto mattes = golden_mattes();
+  ASSERT_FALSE(mattes.empty());
+  const Matte& matte = mattes.front().second;
+  const int w = matte.source.width, h = matte.source.height;
+  const Image plain = cutout(matte, default_params());
+  Edits everywhere(w, h);  // reaches every strip
+  everywhere.paint(stroke(Brush::Erase, {{w / 2.0, 0}, {w / 2.0, double(h)}}, 40));
+  bool partway = false;
+  for (int delay_us = 0; delay_us < 200'000 && !partway; delay_us += 2'000) {
+    EditableCutout editable(matte, default_params());
+    std::atomic<bool> cancel{false};
+    std::thread canceller([&] {
+      std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
+      cancel = true;
+    });
+    bool cancelled = false;
+    try {
+      editable.update(everywhere, &cancel);
+    } catch (const Cancelled&) {
+      cancelled = true;
+    }
+    canceller.join();
+    if (!cancelled) break;  // done before the cancel: later delays won't land either
+    partway = editable.image().pixels != plain.pixels;
+    EXPECT_TRUE(editable.edits().empty());
+    // Back to no edits, which differ from the ones it has in no row.
+    editable.update(Edits(w, h));
+    ASSERT_EQ(editable.image().pixels, plain.pixels) << delay_us << "us";
+  }
+  if (!partway) std::cerr << "note: no cancel landed partway through an update\n";
+}
+
+TEST_F(RemoverApi, RefusesEditsOfAnotherSize) {
+  const auto mattes = golden_mattes();
+  ASSERT_FALSE(mattes.empty());
+  const Matte& matte = mattes.front().second;
+  const Edits wrong(matte.source.width + 1, matte.source.height);
+  CutoutOptions o;
+  o.edits = &wrong;
+  EXPECT_THROW(cutout(matte, default_params(), o), Error);
+  EXPECT_THROW(EditableCutout(matte, default_params(), o), Error);
+  EditableCutout editable(matte, default_params());
+  EXPECT_THROW(editable.update(wrong), Error);
+}
+

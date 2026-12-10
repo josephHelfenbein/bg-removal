@@ -4,6 +4,16 @@
 # functions share the caller's variables, so the ones set here start with
 # macos_lib_ to stay out of the way.
 
+# Exits unless $1 is an unpacked ONNX Runtime release (onnxruntime-osx-*), so a
+# wrong path is caught before CMake fails on it. $2 is the calling script.
+check_ort_root() {
+  if [ ! -f "$1/lib/libonnxruntime.dylib" ] || [ ! -d "$1/include" ]; then
+    echo "$2: no ONNX Runtime release at $1 (no lib/libonnxruntime.dylib)" >&2
+    echo "usage: $2 ONNXRUNTIME_ROOT [OUT_DIR], ONNXRUNTIME_ROOT being the unpacked onnxruntime-osx-$(uname -m)-VERSION" >&2
+    exit 2
+  fi
+}
+
 # The libraries a Mach-O file loads, one per line, without its own install name.
 macho_deps() {
   otool -L "$1" | tail -n +2 | sed 's/^[[:space:]]*//; s/ (compatibility version.*//' |

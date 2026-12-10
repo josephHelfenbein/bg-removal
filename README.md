@@ -69,10 +69,26 @@ set: `xattr -dr com.apple.quarantine "/Applications/BG Remove.app"`.)
 To use it, drop a JPEG, PNG, WebP or TIFF on the window or on its Dock icon, or choose
 File › Open (⌘O). It shows the file name and what it's doing while the model runs, a
 few seconds to half a minute on the CPU depending on the Mac and the image, then the
-cutout over a checkerboard. Opening another image stops the one that's running. File ›
-Save As (⇧⌘S) writes it as PNG, lossless WebP or TIFF, at the image's own bit depth
+cutout over a checkerboard, fitted to the window. Pinch or ⌘-scroll to zoom around the
+pointer, scroll or drag to pan, and double-click (or double-tap with two fingers) to go
+between fit and 100%; the View menu has Zoom In (⌘+), Zoom Out (⌘−), Actual Size (⌘0)
+and Zoom to Fit (⌘9), and the status bar shows the zoom. Zoomed in, it shows the
+cutout's own pixels, sharp rather than smoothed from 200% on, so you can check the edges
+and hair. Opening another image stops the one that's running.
+
+To touch up the cutout, pick Erase (E) or Restore (R) from the toolbar or the Edit menu
+and paint: Erase takes away what the model kept, Restore brings back what it dropped,
+and while restoring the original shows faintly behind the cutout, so you can see what's
+there. The brush has a soft edge; set its size with the slider or `[` and `]` (it's in
+screen points, so zooming in gives a finer brush). A stroke shows tinted at once and
+then as it will be saved, edge colors and all, a moment later. Holding Space pans while
+a brush is chosen, and Pan (H) goes back to dragging to pan. Undo (⌘Z) and Redo (⇧⌘Z)
+go a stroke at a time. Edits last until you open another image or close the window,
+which ask first if they haven't been saved.
+
+File › Save As (⇧⌘S) writes it as PNG, lossless WebP or TIFF, at the image's own bit depth
 (WebP is 8-bit), with its color profile and EXIF, exactly as `bgremove` would write the
-same image. It uses the same model and settings as the command, runs on the CPU, and
+same image (with your edits). It uses the same model and settings as the command, runs on the CPU, and
 never uses the network. The first launch checks the bundled model's SHA-256, which
 takes a few seconds; later launches don't. While it's open it uses a few GB of memory,
 most of it ONNX Runtime keeping the model ready.
@@ -325,7 +341,11 @@ With `-DBGREMOVE_GUI=ON` and the model configured, ctest also runs `gui`
 (`QT_QPA_PLATFORM=offscreen`): it opens images the way a drop does and checks that the
 saved files are the command's, that files it can't open or save are refused, that an
 image opened while the model loads opens when it's ready, that a broken model is
-reported, and runs `--check`. It takes about two minutes on CPU. Run it by hand with
+reported, and runs `--check`; paints Erase and Restore strokes with the mouse and checks
+that the saved file is the library's cutout with the same strokes (and, with them all
+undone, the command's again); and zooms, pans and paints in the image view (fit,
+zooming around the pointer, panning stopping at the edges, full-size pixels when zoomed
+in, brushes painting instead of panning). It takes about four minutes on CPU. Run it by hand with
 `QT_QPA_PLATFORM=offscreen BGREMOVE_APP_MODEL=MODEL build/bgremove_gui_tests`;
 `BGREMOVE_GUI_SNAPSHOT_DIR=DIR` saves a picture of the window for each image.
 

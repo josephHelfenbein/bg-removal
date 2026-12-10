@@ -913,3 +913,162 @@ about two minutes on this Mac's CPU.
 because the failure came before the event loop started and `QApplication::exit` does
 nothing then, so the open is now queued; and a save to a name without a format failed
 silently, so it now says which formats it writes.
+
+## 2026-12-10, Desktop app: zoom and pan
+
+**It zooms like Preview.** The view starts fitted (never past 100%, so small images
+aren't blown up) and zooms around the pointer with a pinch or ⌘-scroll, pans with
+scrolling or a drag, and toggles between fit and 100% on a double-click or a trackpad's
+smart zoom (200% for an image that already fits at 100%). The View menu has Zoom In and
+Out (×1.25, ⌘= as well as ⌘+), Actual Size and Zoom to Fit, and the status bar shows the
+scale. 100% is one image pixel per point, as in Preview, so on a Retina screen it's two
+device pixels per image pixel. Zooming out past the fit snaps back to it, and a fitted
+image refits as the window resizes; zoomed in, panning stops at the image's edges, and
+an axis on which the image is smaller than the window stays centered. The most is 3200%.
+`ImageView` is a plain `QWidget` that paints the visible part itself rather than a
+`QGraphicsView` or a `QScrollArea`: the behavior above is a few dozen lines, and those
+would bring scroll bars and their own idea of zooming to fight.
+
+**The window keeps a full-size 8-bit copy as well as the small one.** Zooming in is for
+checking edges and hair, which the 4096-pixel preview can't show on a larger photo, so
+`Preview` now holds `full` (the cutout's size, premultiplied sRGB) and `small` (the
+phase 2 preview, or `full` itself when that's no bigger). Painting picks `small` while
+it has at least one pixel per device pixel and `full` past that, and draws only the
+visible rectangle, so a zoomed-in repaint costs no more than a fitted one. The price is
+memory: 4 bytes a pixel, about 50 MB for a 12 MP photo and 256 MB at 64 MP, on top of
+the cutout Save writes. Building it on demand when you first zoom in would save that,
+but would put a pause in the first zoom on a big photo; the worker already builds it
+off the window's thread.
+
+**Sharp pixels from 200%.** Below two device pixels per image pixel the image is drawn
+smoothed; from there on it's drawn with nearest-neighbor, so individual pixels show as
+squares, which is what you want when judging an edge.
+
+**Tested without a screen.** The GUI tests drive a bare `ImageView` with made-up
+previews (no model): the fitted scale, zooming keeps the image point under the pointer
+fixed, zooming out past the fit and in past the maximum clamp, panning stops at the
+corners, double-click toggles (and goes to 200% for a small image), and zoomed in on an
+8000-pixel image of one-pixel black and white stripes, the window shows the stripes,
+which the small copy (uniform gray in the test) can't.
+
+## 2026-12-10, Brush edits, phase 1: the library
+
+The app will get Erase and Restore brushes, like remove.bg's: paint over the cutout to
+take away what the model kept or bring back what it dropped. Plain brushes first (no
+snapping to edges), edits only for the session, app only, not the CLI. This phase is
+the library side.
+
+**Edits are a layer on the refined alpha, not a hint to the model.** BiRefNet can't
+take hints, so nothing runs the model again. `Edits` (`include/bgremove/edits.hpp`)
+holds two 16-bit values a pixel, how much of the alpha the strokes replace and what
+they replace it with (premultiplied), so the edited alpha is `alpha * (1 - cover) +
+fill`. Painting a stroke with coverage c and target t (0 for Erase, 1 for Restore) is
+`cover += c * (1 - cover)`, `fill = fill * (1 - c) + t * c`, so strokes stack in
+order and the last one wins where both are at full strength. A stroke's coverage is
+the brush profile at each pixel's distance from the whole path (full strength out to
+hardness x radius, then a smoothstep to 0 at the radius, over at least a pixel), so a
+stroke that crosses itself doesn't build up; separate strokes do. Where nothing's
+painted the alpha is untouched, bit for bit. The layer costs 4 bytes a pixel from the
+first stroke on, nothing before. Points closer than a quarter of the radius to the last
+one kept are dropped, so a slow drag that reports every pixel doesn't cost a segment
+each; on a curve no tighter than the brush that moves the path by under a hundredth
+of the radius.
+
+**Where they go: after the guided filter, before the source's alpha and snapping.**
+Then Restore can't bring back what the source itself has transparent (an RGBA input),
+and blur fusion estimates colors from the edited alpha, so a restored strand of hair
+gets foreground colors, not the background's. So `refined_alpha` is now
+`filtered_alpha` plus that last step, and the render does the last step per strip.
+
+**An `EditableCutout` keeps the filtered alpha and renders strips again.** Rendering
+already went in 256-row strips, each blur-fusing its rows plus a halo of
+max(blur sizes) rows above and below (90 rows with the defaults), so a change to the
+alpha in rows [y0, y1) can only change the strips whose halo reaches those rows.
+`render()` became a `Renderer` that refines once and can render any range of strips,
+with or without edits; `cutout()` and the CLI use it for the whole image, as before.
+`EditableCutout::update(edits)` compares the new edits with the ones it has row by row,
+renders the strips those rows reach, and returns the rows it rewrote, for the window to
+redraw. It takes the whole new edits rather than a stroke so undo is just going back
+to earlier edits, and it finds what changed itself rather than trusting the caller. A
+cancelled update remembers the strips it may have left half done and renders them in
+the next update, whatever that one's edits. It keeps the filtered alpha, 4 bytes a
+pixel, on top of the cutout.
+
+**Fast enough to update when a stroke ends.** On a 3072x2125 photo the first render
+took 133 ms and an update 25 to 40 ms for strokes of radius 15 to 250; the same photo
+upscaled to 6000x4150 took 431 ms and 48 to 57 ms (a full cutout with the same edits,
+412 ms). Painting a stroke into the layer takes a few milliseconds.
+
+**Tested without the model** on the golden refine images (8-bit, 16-bit, gray and
+RGBA): no edits, or empty ones, give the same bytes as before; after strokes, a soft
+restore across the edge, repeating the same edits, undoing one stroke and undoing all,
+an `EditableCutout` is byte for byte `cutout()` with the same edits, and outside the
+rows it reports nothing changed; erased pixels come out transparent and restored ones
+as opaque as the source allows; mask-only and unrefined cutouts (no halo) work the same;
+an update cancelled partway (from another thread, at a growing delay until one lands
+partway) is caught up by the next one; and edits of the wrong size are refused. The
+brush itself has tests of its own (`tests/test_edits.cpp`): what full strength and the
+soft edge do, that a stroke covers its whole path and nothing outside the rectangle it
+returns, that it doesn't build up on itself, that the last stroke wins, and that bad
+radii, hardness and points are refused. Breaking the halo in `strips_reading`, or the
+catching up after a cancel, fails the tests.
+
+## 2026-12-10, Brush edits, phase 2: the window
+
+**Tools in a toolbar and the Edit menu.** Pan (H), Erase (E) and Restore (R), and a
+brush-size slider with `[` and `]`. With a brush, dragging paints; scrolling, pinching
+and holding Space still pan and zoom, and double-click paints a dab rather than zooming,
+so quick dabs don't jump the view. The size is a diameter in screen points (2 to 500, on
+a log slider), turned into image pixels when a stroke starts, so zooming in gives a
+finer brush, as in other editors. The hardness is fixed at 0.5: soft enough for hair,
+and one less control; it's easy to expose later. While restoring, the original shows at
+30% behind the cutout, so you can see what there is to bring back, which costs a second
+full-size preview (4 bytes a pixel).
+
+**The window owns the strokes; the worker renders them.** The window keeps the list of
+strokes and the undone ones for Redo. Every change (a stroke growing, a new one, an
+undo) sends the whole list to the worker, numbered; the worker skips any that a newer
+one has replaced before it got to them, the way it skips superseded images, but doesn't
+stop one it's rendering, since each takes tens of milliseconds and showing them as they
+come is what makes painting look live. So a stroke shows as a tinted band at once (the
+view draws the path itself) and as rendered edges and colors as the worker catches up,
+several times a second on a 25 MP photo. The worker keeps every stroke but the last
+painted (by stroke id), so a growing stroke or a new one only paints itself, and an undo
+paints the list again from the start, a few milliseconds a stroke. Undo is a list of
+strokes, not `QUndoStack`: there's one kind of change, and sending the list is the
+command.
+
+**Only the changed rows come back.** `EditableCutout::update` says which rows it
+rendered; the worker turns those into a `PreviewPatch` (the full preview's rows, and the
+small copy's rows they reach), and the view paints them into its copy. On a 6000x4150
+image a 768-row patch takes 9 ms. For the small copy to patch exactly, it's now made by
+a box filter of our own rather than `QImage::scaled`: scaling a band on its own with Qt
+came out up to 99 levels off at the band's edges on a noisy test image, because Qt
+places a band's rows by the band's own scale; with the box filter, rows made from a band
+are the same as the whole image's, and the tests require that.
+
+**The worker holds the cutout being edited, the view its preview.** `Result` is now
+just the job, the path, the matte and the time; the worker keeps an `EditableCutout` of
+the latest result and saves from it, so a save, queued after the edits before it, has
+all of them. WebP from a 16-bit image cuts out again at 8 bits with the edits. The
+previews go to the window alongside the result rather than in it, so the view, which
+patches the cutout's, holds the only copy; kept in the shared `Result` as well, the
+first patch would have copied the whole preview and kept both (about 100 MB at 25 MP).
+
+**Unsaved edits are asked about.** The window counts as modified (the dot in the close
+button) when its strokes aren't the ones in the last saved file, so undoing back to
+what was saved counts as unmodified. Opening another image or closing the window asks
+Discard or Cancel then; with dialogs off (`--check`, tests) it doesn't ask. Each save
+remembers its job and strokes, so one that finishes after another image has opened
+doesn't mark the new image as saved (or, as the first version did, as edited).
+
+**Tested offscreen with the model**: Erase and Restore strokes dragged with mouse
+events, saved as PNG from an 8-bit JPEG and a 16-bit PNG and as WebP from the 16-bit
+one, give the library's `cutout()` with the window's strokes byte for byte, and differ
+from the unedited file; undoing everything gives the command's file again and clears the
+modified state, and Redo brings the stroke back; another image drops the edits, and a
+save still going when it opens doesn't mark it modified; the checked tool follows the
+view's. Without the model: a brush drag gives one stroke of the
+right radius in image pixels without panning, Space-drag pans instead, double-click
+dabs; and patches give exactly the rows a new preview would, with and without a small
+copy. The suite now takes about four minutes.

@@ -101,6 +101,7 @@ set(BGREMOVE_IO_SOURCES
 )
 set(BGREMOVE_CORE_SOURCES
   ${BGREMOVE_IO_SOURCES}
+  src/edits.cpp
   src/infer/gpu.cpp
   src/infer/postprocess.cpp
   src/infer/preprocess.cpp
@@ -238,6 +239,7 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_compose.cpp
     tests/test_decode.cpp
     tests/test_download.cpp
+    tests/test_edits.cpp
     tests/test_encode.cpp
     tests/test_metadata.cpp
     tests/test_params.cpp

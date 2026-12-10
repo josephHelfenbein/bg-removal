@@ -18,6 +18,7 @@ if [ $# -lt 1 ]; then
   exit 2
 fi
 ort=$1
+check_ort_root "$ort" package_macos.sh
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=${2:-$repo/work/release}
 identity=${CODESIGN_IDENTITY:--}

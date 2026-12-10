@@ -255,8 +255,8 @@ if(BGREMOVE_BUILD_TESTS)
     set_target_properties(bgremove_gui_tests PROPERTIES AUTOMOC ON)
     target_compile_options(bgremove_gui_tests PRIVATE ${BGREMOVE_WARNINGS})
     target_compile_definitions(bgremove_gui_tests PRIVATE BGREMOVE_GOLDEN_DIR="${golden_dir}"
-                               BGREMOVE_EXE="$<TARGET_FILE:bgremove>")
-    add_dependencies(bgremove_gui_tests bgremove)
+                               BGREMOVE_EXE="$<TARGET_FILE:bgremove>" BGREMOVE_APP="$<TARGET_FILE:bgremove_app>")
+    add_dependencies(bgremove_gui_tests bgremove bgremove_app)
     if(have_model)
       add_test(NAME gui COMMAND bgremove_gui_tests)
       set_tests_properties(gui PROPERTIES FIXTURES_REQUIRED golden

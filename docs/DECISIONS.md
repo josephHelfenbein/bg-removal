@@ -887,3 +887,29 @@ MB for a 986 MB app.
 scripts. POSIX `sh` functions share their caller's variables, and the first version's
 `out=` overwrote the scripts' output folder, so the library's own variables start with
 `macos_lib_`.
+
+## 2026-12-10, Desktop app, phase 4: tests and docs
+
+**The GUI test is a ctest test like the model tests.** It's registered as `gui` when
+the app is built and the model is configured, needs the `golden` fixture for its
+images, and runs offscreen with `BGREMOVE_APP_MODEL` pointing at the test model. The
+window's dialogs are off (`set_dialogs(false)`), so failures can be tested: a modal
+dialog offscreen would wait for a click that never comes.
+
+**What it covers** beyond opening and saving like the CLI: a 16-bit image saved as
+WebP matches the command's 8-bit WebP byte for byte; a name without a format it writes,
+or a folder that doesn't exist, is refused and leaves no file; an unsupported, truncated
+or missing file fails and puts the window back to waiting with nothing to save; a
+folder is refused before anything starts, so the cutout being shown stays; an image
+opened while the model is still loading (the Dock-drop-at-launch case) opens when it's
+ready; a model file ONNX Runtime can't parse is reported, and opening an image
+afterwards doesn't wait for it; and the app's `--check` mode gives the command's exit
+codes (0, 2, 3, 4 and 5) and file. Each test sets up the state it needs (a cutout to
+save, say) instead of relying on the one before it, so any of them can run alone; rows
+for the same image reuse its cutout rather than run the model again. The suite takes
+about two minutes on this Mac's CPU.
+
+**Two of the cases guard bugs found in phase 3's review**: `--check` on a folder hung,
+because the failure came before the event loop started and `QApplication::exit` does
+nothing then, so the open is now queued; and a save to a name without a format failed
+silently, so it now says which formats it writes.

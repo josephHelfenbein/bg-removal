@@ -10,6 +10,10 @@ straight alpha, at the input's size and bit depth, keeping the ICC profile and E
 (with the orientation applied). On an RTX 4070 a 12 MP photo takes about 0.6 s once the
 model is loaded; on a 6-core Ryzen 5 3600, about 11 s.
 
+On the Mac there's also **BG Remove**, a desktop app that does the same for one image
+at a time: drop it in, look at the cutout, save it (see
+[The desktop app](#the-desktop-app-macos)).
+
 ## Install (Linux, from the release tarball)
 
 The tarball holds `bin/bgremove` and the ONNX Runtime 1.32 libraries it needs. It's
@@ -50,6 +54,28 @@ It's signed ad hoc, not notarized. If macOS refuses to open it because it can't 
 the developer, clear the quarantine flag the browser set:
 `xattr -dr com.apple.quarantine bgremove-0.1.0-macos-arm64`. `tools/package_macos.sh`
 builds the tarball (see below).
+
+## The desktop app (macOS)
+
+BG Remove comes as a disk image, `BG-Remove-0.1.0-macos-arm64.dmg`, with the model
+inside, so there's nothing else to install or download. It's built for Apple Silicon
+and needs macOS 15 or newer. Open the disk image and drag BG Remove to Applications.
+
+It's signed ad hoc, not notarized, so the first time macOS says it can't check the app
+for malicious software. Choose Done, then open System Settings › Privacy & Security,
+find BG Remove near the bottom and choose Open Anyway. (Or clear the flag the browser
+set: `xattr -dr com.apple.quarantine "/Applications/BG Remove.app"`.)
+
+To use it, drop a JPEG, PNG, WebP or TIFF on the window or on its Dock icon, or choose
+File › Open (⌘O). It shows the file name and what it's doing while the model runs, a
+few seconds to half a minute on the CPU depending on the Mac and the image, then the
+cutout over a checkerboard. Opening another image stops the one that's running. File ›
+Save As (⇧⌘S) writes it as PNG, lossless WebP or TIFF, at the image's own bit depth
+(WebP is 8-bit), with its color profile and EXIF, exactly as `bgremove` would write the
+same image. It uses the same model and settings as the command, runs on the CPU, and
+never uses the network. The first launch checks the bundled model's SHA-256, which
+takes a few seconds; later launches don't. While it's open it uses a few GB of memory,
+most of it ONNX Runtime keeping the model ready.
 
 ## Getting the model
 
@@ -249,6 +275,23 @@ There's one target per decoder (`fuzz_jpeg`, `fuzz_png`, `fuzz_webp`, `fuzz_tiff
 one for the EXIF and JPEG marker parsing (`fuzz_exif`). The files in
 `build/golden/decode/` make a decent seed corpus.
 
+The desktop app is off by default too. It needs Qt 6 Widgets, which on the Mac is
+Homebrew's `qtbase` (it doesn't need the rest of Qt):
+
+```sh
+brew install qtbase
+cmake -G Ninja -B build -DBGREMOVE_GUI=ON
+ninja -C build
+open "build/BG Remove.app"
+```
+
+Built like this it finds the model in the cache `download-model` fills, or wherever
+`BGREMOVE_APP_MODEL` points. Its code is in `src/gui/`, as a library the tests link too.
+`"BG Remove.app/Contents/MacOS/BG Remove" --check IMAGE OUTPUT` cuts out IMAGE and saves
+it as OUTPUT without a window and exits, with the command's exit codes (0 done, 2 bad
+arguments, 3 can't open, 4 model problem, 5 can't save); the packaging script uses it to
+try the finished app.
+
 ### Running the tests
 
 ```sh
@@ -276,6 +319,15 @@ only loopback:
 ```sh
 unshare -rn sh -c 'ip link set lo up; ctest --test-dir build'
 ```
+
+With `-DBGREMOVE_GUI=ON` and the model configured, ctest also runs `gui`
+(`bgremove_gui_tests`), which drives the app's window without a screen
+(`QT_QPA_PLATFORM=offscreen`): it opens images the way a drop does and checks that the
+saved files are the command's, that files it can't open or save are refused, that an
+image opened while the model loads opens when it's ready, that a broken model is
+reported, and runs `--check`. It takes about two minutes on CPU. Run it by hand with
+`QT_QPA_PLATFORM=offscreen BGREMOVE_APP_MODEL=MODEL build/bgremove_gui_tests`;
+`BGREMOVE_GUI_SNAPSHOT_DIR=DIR` saves a picture of the window for each image.
 
 macOS has no network namespaces; `sandbox-exec` (deprecated, but still there) does the
 same job with a profile that only allows loopback:
@@ -433,11 +485,12 @@ top of `tools/metrics.py`.
 
 ```
 include/bgremove/    public headers
-src/                 io, infer, refine, cli
+src/                 io, infer, refine, cli, gui (the desktop app)
 params/params.json   refinement settings, embedded into the C++ build
 tests/               GoogleTest
 fuzz/                libFuzzer targets
 tools/               Python reference implementation and scripts
 tools/MODEL.lock     pinned model revisions (general, lite), training sets, ONNX hashes
+tools/licenses/      license texts the app needs that Homebrew doesn't ship (Qt's)
 docs/DECISIONS.md    choices the spec left open
 ```

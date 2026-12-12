@@ -22,6 +22,7 @@ struct Result {
   QString path;  // the input
   Matte matte;   // what the model saw
   double seconds = 0;
+  Device device = Device::Cpu;  // the provider that ran the model
 };
 
 // A brush stroke in the window's list. The id stays the same while the stroke

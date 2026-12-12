@@ -409,10 +409,11 @@ void MainWindow::on_finished(const std::shared_ptr<const Result>& result, const 
   view_->show_image(cutout, original);
   view_->setFocus();  // for Space
   save_action_->setEnabled(true);
-  statusBar()->showMessage(tr("%1 × %2, done in %3 s")
-                               .arg(result->matte.source.width)
-                               .arg(result->matte.source.height)
-                               .arg(result->seconds, 0, 'f', 1));
+  // The provider is only named when it's a GPU: on the Mac it's always the CPU.
+  const QString done =
+      result->device == Device::Cpu ? tr("%1 × %2, done in %3 s") : tr("%1 × %2, done in %3 s on the GPU");
+  statusBar()->showMessage(
+      done.arg(result->matte.source.width).arg(result->matte.source.height).arg(result->seconds, 0, 'f', 1));
   emit result_shown();
 }
 

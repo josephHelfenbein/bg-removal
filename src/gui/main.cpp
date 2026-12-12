@@ -51,6 +51,9 @@ int main(int argc, char** argv) {
   App::setApplicationVersion(bgremove::version());
   App app(argc, argv);
   App::setApplicationDisplayName("BG Remove");
+  // On Linux, the .desktop file the window belongs to, for its name and icon
+  // under Wayland.
+  App::setDesktopFileName("com.josephhelfenbein.bgremove");
 
   MainWindow window;
   const QStringList args = App::arguments();

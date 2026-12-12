@@ -181,6 +181,15 @@ if(BGREMOVE_GUI)
   target_link_libraries(bgremove_app PRIVATE bgremove_gui)
   set_target_properties(bgremove_app PROPERTIES AUTOMOC ON)
   target_compile_options(bgremove_app PRIVATE ${BGREMOVE_WARNINGS})
+
+  # On Linux the app is bin/bg-remove, with a .desktop file named like the one
+  # main.cpp gives Qt. Qt comes from the system; tools/package_linux.sh --app
+  # adds the model to share/bgremove/models, where model_file.cpp looks.
+  if(NOT APPLE AND NOT WIN32)
+    set_target_properties(bgremove_app PROPERTIES OUTPUT_NAME bg-remove)
+    install(TARGETS bgremove_app RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES src/gui/com.josephhelfenbein.bgremove.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  endif()
 endif()
 
 if(BGREMOVE_BUILD_TESTS)

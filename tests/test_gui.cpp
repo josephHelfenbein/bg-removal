@@ -177,6 +177,10 @@ class GuiTest : public QObject {
   void initTestCase() {
     QCoreApplication::setApplicationName("BG Remove Tests");  // its own settings
     QVERIFY2(!qEnvironmentVariable("BGREMOVE_APP_MODEL").isEmpty(), "set BGREMOVE_APP_MODEL to the model");
+    // The CPU, as cli_output() runs the command, so the files match byte for
+    // byte in a CUDA build too. Set before the first window loads the model;
+    // the --check runs inherit it.
+    qputenv("BGREMOVE_APP_DEVICE", "cpu");
     window_ = std::make_unique<MainWindow>();
     window_->set_dialogs(false);
     window_->resize(1000, 760);

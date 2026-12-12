@@ -7,11 +7,33 @@
 #include "bgremove/error.hpp"
 #include "bgremove/params.hpp"
 #include "gui/model_file.hpp"
+#include "infer/session.hpp"
 
 namespace bgremove::gui {
 namespace {
 
 QString message_of(const std::exception& e) { return QString::fromStdString(e.what()); }
+
+// The providers to load the model on, in order, until one works. With CUDA
+// compiled in that's CUDA and then the CPU. TensorRT is left out: the first
+// time, it spends minutes and up to 10 GB building an engine, which the app
+// would sit through on "Loading the model…". BGREMOVE_APP_DEVICE (auto, cpu,
+// cuda, tensorrt) names one instead, for the tests and for trying another.
+std::vector<Device> devices_to_try() {
+  const QString name = qEnvironmentVariable("BGREMOVE_APP_DEVICE");
+  if (!name.isEmpty()) {
+    for (Device d : {Device::Auto, Device::Cpu, Device::Cuda, Device::TensorRT, Device::DirectML}) {
+      if (name == device_name(d)) return {d};
+    }
+    throw Error(ErrorKind::BadArgs, "BGREMOVE_APP_DEVICE is " + name.toStdString() +
+                                        "; it can be auto, cpu, cuda, tensorrt or dml");
+  }
+#if defined(BGREMOVE_HAVE_CUDA)
+  return {Device::Cuda, Device::Cpu};
+#else
+  return {Device::Cpu};
+#endif
+}
 
 }  // namespace
 
@@ -45,7 +67,18 @@ void Worker::load() {
     emit status(tr("Loading the model…"));
     RemoverConfig config;
     config.model = model.path.toStdString();
-    remover_ = std::make_unique<Remover>(config);
+    const std::vector<Device> devices = devices_to_try();
+    for (size_t i = 0; i < devices.size(); ++i) {
+      config.device = devices[i];
+      try {
+        remover_ = std::make_unique<Remover>(config);
+        break;
+      } catch (const Error& e) {
+        // The last one's error is the one the window reports.
+        if (i + 1 == devices.size()) throw;
+        qWarning("BG Remove: %s, so it runs on %s", e.what(), device_name(devices[i + 1]));
+      }
+    }
     emit ready();
   } catch (const std::exception& e) {
     emit load_failed(message_of(e));
@@ -64,6 +97,7 @@ void Worker::process(int job, const QString& path) {
     auto result = std::make_shared<Result>();
     result->job = job;
     result->path = path;
+    result->device = remover_->device();
     result->matte = remover_->analyze(
         path.toStdString(),
         [&](Stage s) { emit stage(job, s == Stage::Decoding ? tr("Opening…") : tr("Finding the subject…")); },

@@ -10,9 +10,9 @@ straight alpha, at the input's size and bit depth, keeping the ICC profile and E
 (with the orientation applied). On an RTX 4070 a 12 MP photo takes about 0.6 s once the
 model is loaded; on a 6-core Ryzen 5 3600, about 11 s.
 
-On the Mac there's also **BG Remove**, a desktop app that does the same for one image
-at a time: drop it in, look at the cutout, save it (see
-[The desktop app](#the-desktop-app-macos)).
+There's also **BG Remove**, a desktop app for the Mac and Linux that does the same for
+one image at a time: drop it in, look at the cutout, save it (see The desktop app on
+[macOS](#the-desktop-app-macos) and [Linux](#the-desktop-app-linux)).
 
 ## Install (Linux, from the release tarball)
 
@@ -92,6 +92,36 @@ same image (with your edits). It uses the same model and settings as the command
 never uses the network. The first launch checks the bundled model's SHA-256, which
 takes a few seconds; later launches don't. While it's open it uses a few GB of memory,
 most of it ONNX Runtime keeping the model ready.
+
+## The desktop app (Linux)
+
+`BG-Remove-0.1.0-linux-x86_64.tar.gz` is the Linux tarball above plus BG Remove
+(`bin/bg-remove`), its `.desktop` file and the model, in `share/bgremove/models`, so
+there's nothing to download. Like the command, it's built on Arch Linux and takes the
+image libraries from the system, and Qt too:
+
+```sh
+sudo pacman -S --needed qt6-base qt6-wayland libjpeg-turbo libspng libwebp libtiff lcms2 zlib-ng curl
+tar xzf BG-Remove-0.1.0-linux-x86_64.tar.gz
+BG-Remove-0.1.0-linux-x86_64/bin/bg-remove
+```
+
+To have it in the application menu and in Open With for images, install the `.desktop`
+file pointing at where you unpacked it:
+
+```sh
+cd BG-Remove-0.1.0-linux-x86_64
+sed -e "s|^Exec=bg-remove|Exec=$PWD/bin/bg-remove|" -e "s|^TryExec=bg-remove|TryExec=$PWD/bin/bg-remove|" \
+  share/applications/com.josephhelfenbein.bgremove.desktop > ~/.local/share/applications/com.josephhelfenbein.bgremove.desktop
+```
+
+It works as on the Mac (above), with Ctrl in place of ⌘. With the NVIDIA driver, CUDA
+13 and cuDNN 9 installed (as for the command), it runs the model with CUDA and the
+status bar says "on the GPU"; without them it runs on the CPU and logs why (on the
+terminal, or in the journal when started from the menu). It doesn't use TensorRT, whose
+first run spends minutes building an engine.
+`BGREMOVE_APP_DEVICE` (`cpu`, `cuda`, `tensorrt` or `auto`, as `--device`) picks the
+provider instead.
 
 ## Getting the model
 
@@ -301,9 +331,21 @@ ninja -C build
 open "build/BG Remove.app"
 ```
 
+On Linux it's pacman's `qt6-base` (tested with 6.12.0), and `qt6-wayland` to run it
+under Wayland. The app is `build/bg-remove`; with CUDA compiled in it runs on CUDA (see
+[The desktop app (Linux)](#the-desktop-app-linux)):
+
+```sh
+sudo pacman -S --needed qt6-base qt6-wayland
+cmake -G Ninja -B build -DBGREMOVE_GUI=ON ...  # the rest of the configure line above
+ninja -C build
+build/bg-remove
+```
+
 Built like this it finds the model in the cache `download-model` fills, or wherever
 `BGREMOVE_APP_MODEL` points. Its code is in `src/gui/`, as a library the tests link too.
-`"BG Remove.app/Contents/MacOS/BG Remove" --check IMAGE OUTPUT` cuts out IMAGE and saves
+`"BG Remove.app/Contents/MacOS/BG Remove" --check IMAGE OUTPUT` (on Linux,
+`bg-remove --check IMAGE OUTPUT`) cuts out IMAGE and saves
 it as OUTPUT without a window and exits, with the command's exit codes (0 done, 2 bad
 arguments, 3 can't open, 4 model problem, 5 can't save); the packaging script uses it to
 try the finished app.
@@ -345,7 +387,9 @@ reported, and runs `--check`; paints Erase and Restore strokes with the mouse an
 that the saved file is the library's cutout with the same strokes (and, with them all
 undone, the command's again); and zooms, pans and paints in the image view (fit,
 zooming around the pointer, panning stopping at the edges, full-size pixels when zoomed
-in, brushes painting instead of panning). It takes about four minutes on CPU. Run it by hand with
+in, brushes painting instead of panning). It runs the app on the CPU
+(`BGREMOVE_APP_DEVICE=cpu`, which it sets itself), as it runs the command, so the files
+match byte for byte in a CUDA build too. It takes about four minutes. Run it by hand with
 `QT_QPA_PLATFORM=offscreen BGREMOVE_APP_MODEL=MODEL build/bgremove_gui_tests`;
 `BGREMOVE_GUI_SNAPSHOT_DIR=DIR` saves a picture of the window for each image.
 
@@ -368,6 +412,22 @@ builds a release tree in `build-release/`, installs it with `cmake --install`, a
 writes `work/release/bgremove-VERSION-linux-x86_64.tar.gz` and its SHA-256. The binary
 finds ONNX Runtime in the `lib` folder next to it. `THIRD_PARTY_NOTICES.md` (installed
 with it) has the licenses; no NVIDIA files are shipped.
+
+With `--app` first, it builds the desktop app as well, in `build-app/`, and writes
+`work/release/BG-Remove-VERSION-linux-x86_64.tar.gz` (about 770 MB, most of it the model):
+
+```sh
+tools/package_linux.sh --app ~/.local/opt/onnxruntime-linux-x64-gpu_cuda13-1.32.0 ~/.local/opt/TensorRT-10.14.1.48
+```
+
+That's the same tree plus `bin/bg-remove`, `share/applications/com.josephhelfenbein.bgremove.desktop`
+and the model in `share/bgremove/models`, checked first against `tools/MODEL.lock` (the
+one download-model cached, or `BGREMOVE_MODEL`). Qt isn't shipped: it's the system's,
+like the image libraries. Before packing, the script runs `bg-remove --check` once with
+an empty environment and a fresh home on `BGREMOVE_CHECK_IMAGE` (by default the first
+picture in `/usr/share/backgrounds`, `wallpapers` or `pixmaps`), and fails unless it
+loaded ONNX Runtime from the tree and nothing from the build's ONNX Runtime, TensorRT or
+build folders.
 
 On the Mac, unpack Microsoft's macOS release outside the repo and pass it in:
 

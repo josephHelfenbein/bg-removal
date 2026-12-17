@@ -35,6 +35,6 @@ OutputSpec output_spec(const Image& layout, const std::string& path, OutputForma
 // Refines a0 (the model's 1024x1024 alpha, after the sigmoid) and writes the
 // composed rows to `writer`, then finishes the file.
 void stream_cutout(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
-                   ImageWriter& writer, RenderTimings* timings = nullptr);
+                   ImageWriter& writer);
 
 }  // namespace bgremove

@@ -22,11 +22,11 @@ QString message_of(const std::exception& e) { return QString::fromStdString(e.wh
 std::vector<Device> devices_to_try() {
   const QString name = qEnvironmentVariable("BGREMOVE_APP_DEVICE");
   if (!name.isEmpty()) {
-    for (Device d : {Device::Auto, Device::Cpu, Device::Cuda, Device::TensorRT, Device::DirectML}) {
+    for (Device d : {Device::Auto, Device::Cpu, Device::Cuda, Device::TensorRT}) {
       if (name == device_name(d)) return {d};
     }
     throw Error(ErrorKind::BadArgs, "BGREMOVE_APP_DEVICE is " + name.toStdString() +
-                                        "; it can be auto, cpu, cuda, tensorrt or dml");
+                                        "; it can be auto, cpu, cuda or tensorrt");
   }
 #if defined(BGREMOVE_HAVE_CUDA)
   return {Device::Cuda, Device::Cpu};

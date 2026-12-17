@@ -41,18 +41,6 @@ def read_lock(path: Path = MODEL_LOCK) -> dict[str, str]:
     return out
 
 
-def write_lock_value(key: str, value: str, path: Path = MODEL_LOCK) -> None:
-    """Set `key = value` in MODEL.lock, leaving comments and other keys alone."""
-    lines = path.read_text().splitlines()
-    for i, line in enumerate(lines):
-        if line.split("#", 1)[0].partition("=")[0].strip() == key:
-            lines[i] = f"{key} = {value}"
-            break
-    else:
-        lines.append(f"{key} = {value}")
-    path.write_text("\n".join(lines) + "\n")
-
-
 def load_params(path: Optional[Path] = None) -> dict:
     with open(path or PARAMS_JSON) as f:
         return json.load(f)
@@ -253,33 +241,14 @@ def model_input(src: Source):
     return t(model_image(src)).unsqueeze(0)
 
 
-def pick_device(name: str) -> str:
-    import torch
-
-    mps = torch.backends.mps.is_available()
-    if name == "auto":
-        return "mps" if mps else "cpu"
-    if name == "mps" and not mps:
-        raise RuntimeError("MPS is not available")
-    return name
-
-
-VARIANTS = ("general", "lite")
-
-
-def lock_key(key: str, variant: str = "general") -> str:
-    """The MODEL.lock key for a model variant; lite's keys have a lite_ prefix."""
-    return key if variant == "general" else f"{variant}_{key}"
-
-
-def load_model(device: str = "cpu", variant: str = "general"):
+def load_model(device: str = "cpu"):
     """BiRefNet at the pinned revision, in FP32 and eval mode."""
     import torch
     from transformers import AutoModelForImageSegmentation
 
     lock = read_lock()
     model = AutoModelForImageSegmentation.from_pretrained(
-        lock[lock_key("hf_repo", variant)], trust_remote_code=True, revision=lock[lock_key("hf_revision", variant)])
+        lock["hf_repo"], trust_remote_code=True, revision=lock["hf_revision"])
     return model.to(torch.float32).eval().to(device)
 
 
@@ -295,13 +264,6 @@ def run_model(model, x, device: str = "cpu") -> np.ndarray:
 def a0_cache_path(image_path: str | os.PathLike) -> Path:
     root = Path(os.environ.get("BGREMOVE_A0_CACHE", WORK_DIR / "a0_cache"))
     return root / read_lock()["hf_revision"][:12] / f"{file_sha256(image_path)}.npy"
-
-
-def load_cached_a0(image_path: str | os.PathLike) -> np.ndarray:
-    p = a0_cache_path(image_path)
-    if not p.exists():
-        raise FileNotFoundError(f"no cached A0 for {image_path}; run tools/infer_ref.py on it first")
-    return np.load(p)
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:

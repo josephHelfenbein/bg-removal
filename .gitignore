@@ -26,3 +26,6 @@ __pycache__/
 
 # Editor tooling
 /.cache/
+
+# Conductor workspace notes
+/.context/

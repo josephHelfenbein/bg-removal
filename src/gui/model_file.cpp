@@ -8,21 +8,16 @@
 
 #include "bgremove/error.hpp"
 #include "embedded.hpp"
-#include "infer/session.hpp"
 #include "io/sha256.hpp"
 
 namespace bgremove::gui {
 namespace {
-
-const embedded::Model& general_model() { return *named_model("general"); }
 
 // Where the installed app keeps its model, relative to the executable.
 QString bundled_model_dir() {
   const QDir exe(QCoreApplication::applicationDirPath());
 #if defined(__APPLE__)
   return exe.filePath("../Resources/models");
-#elif defined(_WIN32)
-  return exe.filePath("models");
 #else
   return exe.filePath("../share/bgremove/models");
 #endif
@@ -34,7 +29,7 @@ QString fingerprint(const QFileInfo& file) {
       .arg(file.canonicalFilePath())
       .arg(file.size())
       .arg(file.lastModified().toMSecsSinceEpoch())
-      .arg(general_model().sha256);
+      .arg(embedded::kModelSha256);
 }
 
 }  // namespace
@@ -48,14 +43,13 @@ ModelFile find_model() {
     }
     return {override_path, false};
   }
-  const QString name = general_model().file;
-  for (const QString& dir : {bundled_model_dir(), QString::fromStdString(model_cache_dir())}) {
-    const QFileInfo file(QDir(dir).filePath(name));
+  for (const QString& path : {QDir(bundled_model_dir()).filePath(embedded::kModelFile),
+                              QString::fromUtf8(embedded::kBuildModel)}) {
+    const QFileInfo file(path);
     if (file.isFile()) return {file.canonicalFilePath(), true};
   }
-  throw Error(ErrorKind::Model, "the model " + name.toStdString() +
-                                    " isn't in the app or in the model cache. Run bgremove download-model, "
-                                    "or reinstall the app.");
+  throw Error(ErrorKind::Model, std::string("the model ") + embedded::kModelFile +
+                                    " isn't in the app. Reinstall the app.");
 }
 
 void check_model(const QString& path) {
@@ -69,9 +63,9 @@ void check_model(const QString& path) {
   } catch (const std::exception& e) {
     throw Error(ErrorKind::Model, e.what());
   }
-  if (digest != general_model().sha256) {
-    throw Error(ErrorKind::Model, path.toStdString() + " is damaged: its SHA-256 doesn't match tools/MODEL.lock. "
-                                                       "Reinstall the app, or run bgremove download-model.");
+  if (digest != embedded::kModelSha256) {
+    throw Error(ErrorKind::Model, path.toStdString() + " is damaged: its SHA-256 isn't the one it was built with. "
+                                                       "Reinstall the app.");
   }
   settings.setValue(key, fingerprint(file));
 }

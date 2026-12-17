@@ -122,12 +122,8 @@ Params parse(const std::string& json, const Params& base, std::set<std::string>&
     else if (key == "softness_radius") p.softness_radius = as_int(v, key);
     else if (key == "softness_low") p.softness_low = v.number();
     else if (key == "softness_high") p.softness_high = v.number();
-    else if (key == "tau0") p.tau0 = v.number();
-    else if (key == "tau1") p.tau1 = v.number();
-    else if (key == "foreground") p.foreground = v.string();
     else if (key == "blur_size_1") p.blur_size_1 = as_int(v, key);
     else if (key == "blur_size_2") p.blur_size_2 = as_int(v, key);
-    else if (key == "blur_sizes_scaled") p.blur_sizes_scaled = v.boolean();
     else if (key == "png_level") p.png_level = as_int(v, key);
     else v.fail("unknown key " + key);
   });
@@ -145,15 +141,12 @@ Params parse(const std::string& json, const Params& base, std::set<std::string>&
   check(p.softness_radius >= 1 && p.softness_radius <= 64, "softness_radius must be 1-64");
   check(p.softness_low >= 0 && p.softness_low < p.softness_high && p.softness_high <= 1,
         "softness_low and softness_high must satisfy 0 <= low < high <= 1");
-  check(p.tau0 >= 0 && p.tau0 < 0.5 && p.tau1 >= 0 && p.tau1 < 0.5, "tau0 and tau1 must be in [0, 0.5)");
-  check(p.foreground == "blur_fusion" || p.foreground == "multilevel",
-        "foreground must be blur_fusion or multilevel");
   check(p.blur_size_1 > 0 && p.blur_size_2 > 0, "blur sizes must be > 0");
   check(p.png_level >= 0 && p.png_level <= 9, "png_level must be 0-9");
   return p;
 }
 
-constexpr size_t kParamCount = 23;
+constexpr size_t kParamCount = 19;
 
 }  // namespace
 

@@ -1,33 +1,22 @@
 #include "infer/gpu.hpp"
 
 #include <dlfcn.h>
-#include <unistd.h>
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <vector>
 
 namespace bgremove {
 namespace {
 
 // The few NVML declarations we use, as in nvml.h.
 using nvmlDevice_t = struct nvmlDevice_st*;
-struct nvmlProcessInfo_t {
-  unsigned int pid;
-  unsigned long long usedGpuMemory;
-  unsigned int gpuInstanceId;
-  unsigned int computeInstanceId;
-};
 constexpr int kNvmlSuccess = 0;
-constexpr int kNvmlInsufficientSize = 7;
 
 struct Nvml {
   int (*init)() = nullptr;
   int (*device_by_index)(unsigned, nvmlDevice_t*) = nullptr;
   int (*name)(nvmlDevice_t, char*, unsigned) = nullptr;
   int (*compute_capability)(nvmlDevice_t, int*, int*) = nullptr;
-  int (*processes)(nvmlDevice_t, unsigned*, nvmlProcessInfo_t*) = nullptr;
   nvmlDevice_t device = nullptr;
 
   // Loaded once and never unloaded; the driver library stays for the life of
@@ -47,30 +36,11 @@ struct Nvml {
     n.name = reinterpret_cast<int (*)(nvmlDevice_t, char*, unsigned)>(dlsym(lib, "nvmlDeviceGetName"));
     n.compute_capability =
         reinterpret_cast<int (*)(nvmlDevice_t, int*, int*)>(dlsym(lib, "nvmlDeviceGetCudaComputeCapability"));
-    n.processes = reinterpret_cast<int (*)(nvmlDevice_t, unsigned*, nvmlProcessInfo_t*)>(
-        dlsym(lib, "nvmlDeviceGetComputeRunningProcesses_v3"));
-    if (!n.init || !n.device_by_index || !n.name || !n.compute_capability || !n.processes) return n;
+    if (!n.init || !n.device_by_index || !n.name || !n.compute_capability) return n;
     if (n.init() != kNvmlSuccess || n.device_by_index(0, &n.device) != kNvmlSuccess) n.device = nullptr;
     return n;
   }
 };
-
-// This process's memory on the GPU, in bytes.
-unsigned long long process_vram(const Nvml& nvml, std::vector<nvmlProcessInfo_t>& infos) {
-  unsigned count = unsigned(infos.size());
-  int rc = nvml.processes(nvml.device, &count, infos.data());
-  if (rc == kNvmlInsufficientSize) {
-    infos.resize(count + 8);
-    count = unsigned(infos.size());
-    rc = nvml.processes(nvml.device, &count, infos.data());
-  }
-  if (rc != kNvmlSuccess) return 0;
-  const unsigned pid = unsigned(getpid());
-  for (unsigned i = 0; i < count; ++i) {
-    if (infos[i].pid == pid) return infos[i].usedGpuMemory;
-  }
-  return 0;
-}
 
 }  // namespace
 
@@ -93,24 +63,6 @@ std::string load_tensorrt() {
   char buf[32];
   std::snprintf(buf, sizeof buf, "%d.%d.%d", v / 10000, v / 100 % 100, v % 100);
   return buf;
-}
-
-VramMonitor::VramMonitor() {
-  const Nvml* nvml = Nvml::get();
-  if (!nvml) return;
-  thread_ = std::thread([this, nvml] {
-    std::vector<nvmlProcessInfo_t> infos(16);
-    while (!stop_.load()) {
-      const unsigned long long used = process_vram(*nvml, infos);
-      if (used > peak_.load()) peak_.store(used);
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-  });
-}
-
-VramMonitor::~VramMonitor() {
-  stop_.store(true);
-  if (thread_.joinable()) thread_.join();
 }
 
 }  // namespace bgremove

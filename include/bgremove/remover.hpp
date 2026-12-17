@@ -26,7 +26,6 @@ class Session;
 struct Matte {
   Image source;              // decoded, EXIF orientation applied
   std::vector<float> alpha;  // the model's 1024 x 1024 alpha, after the sigmoid
-  Timings timings;           // decode, preprocess and inference
 };
 
 enum class Stage {
@@ -35,9 +34,8 @@ enum class Stage {
 };
 
 struct RemoverConfig {
-  std::string model = "general";  // a cached model's name or an .onnx path, as --model
+  std::string model = "general";  // the build's model, or an .onnx path, as --model
   Device device = Device::Cpu;
-  Precision precision = Precision::Fp32;
   int threads = 0;             // 0 means all cores
   double max_megapixels = 64;  // larger images are refused before decoding
   // Gets one line naming the provider that was picked. Null means say nothing.

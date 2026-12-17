@@ -24,23 +24,24 @@ TEST(Params, EmbeddedDefaultsMatchTheRepoFile) {
   EXPECT_EQ(p.softness_radius, 6);
   EXPECT_DOUBLE_EQ(p.softness_low, 0.3);
   EXPECT_DOUBLE_EQ(p.softness_high, 0.5);
-  EXPECT_EQ(p.foreground, "blur_fusion");
+  EXPECT_EQ(p.blur_size_1, 90);
+  EXPECT_EQ(p.blur_size_2, 6);
   EXPECT_EQ(p.png_level, 2);
 }
 
 TEST(Params, MissingKeysKeepTheBase) {
   bgremove::Params base;
   base.png_level = 7;
-  const auto p = parse_params(R"({"eps": 0.01, "blur_sizes_scaled": true})", base);
+  const auto p = parse_params(R"({"eps": 0.01, "soft_pass": false})", base);
   EXPECT_DOUBLE_EQ(p.eps, 0.01);
-  EXPECT_TRUE(p.blur_sizes_scaled);
+  EXPECT_FALSE(p.soft_pass);
   EXPECT_EQ(p.png_level, 7);
 }
 
 TEST(Params, RejectsBadInput) {
   for (const char* bad : {"", "{", "[]", R"({"eps": })", R"({"eps": 1,})", R"({"nope": 1})",
-                          R"({"png_level": 10})", R"({"png_level": 2.5})", R"({"foreground": "x"})",
-                          R"({"eps": 1} trailing)", R"({"eps": 1, "eps": 2})", R"({"blur_sizes_scaled": 1})",
+                          R"({"png_level": 10})", R"({"png_level": 2.5})", R"({"tau0": 0})",
+                          R"({"eps": 1} trailing)", R"({"eps": 1, "eps": 2})", R"({"blur_size_1": 0})",
                           R"({"fallback": 1})", R"({"fallback_low": 0.8})", R"({"fallback_high": 1.5})",
                           R"({"fallback_low": -0.1})", R"({"fallback_low": 0.5, "fallback_high": 0.5})",
                           R"({"soft_pass": 0})", R"({"soft_radius_1024": 0})", R"({"soft_eps": 0})",

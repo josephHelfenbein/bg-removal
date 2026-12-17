@@ -15,11 +15,7 @@
   "softness_radius": 6,
   "softness_low": 0.3,
   "softness_high": 0.5,
-  "tau0": 0.0,
-  "tau1": 0.0,
-  "foreground": "blur_fusion",
   "blur_size_1": 90,
   "blur_size_2": 6,
-  "blur_sizes_scaled": false,
   "png_level": 2
 }

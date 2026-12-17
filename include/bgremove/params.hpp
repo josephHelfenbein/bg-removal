@@ -34,12 +34,9 @@ struct Params {
   int softness_radius = 6;
   double softness_low = 0.3;
   double softness_high = 0.5;
-  double tau0 = 0;
-  double tau1 = 0;
-  std::string foreground = "blur_fusion";
+  // Blur fusion's two box sizes, for the edge colors.
   int blur_size_1 = 90;
   int blur_size_2 = 6;
-  bool blur_sizes_scaled = false;
   int png_level = 2;
 };
 

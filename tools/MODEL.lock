@@ -1,47 +1,19 @@
-# The model bgremove is pinned to. Plain `key = value` lines, # for comments.
+# The model BG Remove is pinned to. Plain `key = value` lines, # for comments.
 # Every Python load uses revision = hf_revision. That was the head of main on
-# 2026-11-16.
-#
-# Training sets for the general 1024 px Swin-L model, from the model zoo table
-# in the BiRefNet GitHub README (commit f7079632, 2026-10-25):
-#   DIS5K-TR, DIS-TEs, DUTS-TR_TE, HRSOD-TR_TE, UHRSD-TR_TE, HRS10K-TR_TE,
-#   TR-P3M-10k, TE-P3M-500-NP, TE-P3M-500-P, TR-humans (schirrmacher/humans)
-# So P3M-500-NP can't be a test set. Distinctions-646, AIM-500 and AM-2k
-# aren't listed and are fine to test on. The Hugging Face model card still
-# says "trained on DIS-TR", but that sentence dates from the original DIS
-# release; the model zoo table is the up-to-date list.
-#
-# The weights at this revision are stored as FP16 (444 MB). We upcast to FP32.
+# 2026-11-16. The weights at this revision are stored as FP16 (444 MB); they
+# are upcast to FP32. tools/export_onnx.py checks the downloaded
+# model.safetensors against hf_weights_sha256.
 
 hf_repo = ZhengPeng7/BiRefNet
 hf_revision = e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4
+hf_weights_sha256 = 9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154
 input_size = 1024
 
-# Written by tools/export_onnx.py: FP32, fixed 1x3x1024x1024 input, logits out
-# (apply the sigmoid yourself). Route "native" means ONNX DeformConv at
-# opset 19; "dcx" would mean deform_conv2d_onnx_exporter.
+# The ONNX export of that revision, which CMake makes with
+# tools/export_onnx.py: FP32, fixed 1x3x1024x1024 input, logits out (apply the
+# sigmoid yourself), native ONNX DeformConv at opset 19. onnx_sha256 is the
+# reference export's, made on macOS; CMake warns if a build's export differs.
 onnx_file = birefnet_general_1024.onnx
 onnx_route = native
 onnx_opset = 19
 onnx_sha256 = 9b25c7b16d8be78f86c19a033855fcad0499af3c847cdcd30060c33e2f19682d
-
-# Written by tools/convert_fp16.py: the same model with FP16 weights and
-# activations but FP32 input and output, for the CUDA provider in FP16.
-# TensorRT's FP16 mode builds from the FP32 file above instead.
-onnx_fp16_file = birefnet_general_1024_fp16.onnx
-onnx_fp16_sha256 = cd6d1a3c4dce1a7a9caed7064dcf25bba7f6603af2cadce009a58a5512831b9f
-
-# The low-memory fallback, --model lite: BiRefNet_lite (Swin-T), 1024 px.
-# lite_hf_revision was the head of main on 2026-11-17. The same model zoo
-# table (commit f7079632) lists the same training sets for the swin_v1_tiny
-# general-use model as for the Swin-L one above, so the same test sets are
-# fine and P3M-500-NP is not. Its keys mirror the general ones with a lite_
-# prefix, written by the same tools with --variant lite.
-lite_hf_repo = ZhengPeng7/BiRefNet_lite
-lite_hf_revision = aa62cd87eafb9cc43056d08ef3615a14628b831d
-lite_onnx_file = birefnet_lite_1024.onnx
-lite_onnx_route = native
-lite_onnx_opset = 19
-lite_onnx_sha256 = d50a7494bbdb7e45b88c0b56d67c46b5a733fbe9a7a9406b323b0ca124452eaa
-lite_onnx_fp16_file = birefnet_lite_1024_fp16.onnx
-lite_onnx_fp16_sha256 = 4260524077b1d50b02479fdb72aeb2d663465f0cc62cd27b7e0256992cd254c2

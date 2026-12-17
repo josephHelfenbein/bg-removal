@@ -1,21 +1,13 @@
-#!/usr/bin/env python3
-"""Reference refine (spec section 5), run on A0 cached by infer_ref.py.
+"""Reference refine (spec section 5), which make_golden.py writes the C++
+tests' expected output with.
 
 Fast guided filter on the full-res image (with the fallback to the plain
 upsampled alpha and the soft pass for hair if params ask for them), source
-alpha and snapping, foreground colors in the edge band, then compose and
-write a PNG.
-
-    refine_ref.py IMAGE... -o OUT_DIR [--refine full|colors|none] [--no-refine]
-                  [--foreground multilevel] [--depth 16]
+alpha, foreground colors in the edge band, then compose.
 """
 from __future__ import annotations
 
-import argparse
 import math
-import sys
-import time
-from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -231,7 +223,7 @@ def softness_weight(a0: np.ndarray, k: int, low: float, high: float) -> np.ndarr
 
 
 def guided_alpha(I: np.ndarray, a0: np.ndarray, params: dict, long_side: int) -> np.ndarray:
-    """The filtered alpha before source alpha and snapping: the main pass, then
+    """The filtered alpha before source alpha: the main pass, then
     where the model's alpha is soft, the soft pass blended in by softness."""
     s = subsample_factor(params, long_side)
     alpha = fast_guided_filter(I, a0, radius_at_scale(params, long_side, s), params["eps"], s,
@@ -249,12 +241,10 @@ def guided_alpha(I: np.ndarray, a0: np.ndarray, params: dict, long_side: int) ->
     return w * soft + (1 - w) * alpha
 
 
-def apply_source_alpha_and_snap(alpha, src_alpha, maxval: int, tau0: float, tau1: float) -> np.ndarray:
+def apply_source_alpha(alpha, src_alpha, maxval: int) -> np.ndarray:
     out = alpha.astype(np.float32)
     if src_alpha is not None:
         out *= src_alpha.astype(np.float32) / np.float32(maxval)
-    out[out < tau0] = 0
-    out[out > 1 - tau1] = 1
     return out
 
 
@@ -279,38 +269,16 @@ def blur_fusion(image: np.ndarray, alpha: np.ndarray, sizes=(90, 6)) -> np.ndarr
     return _blur_fusion_pass(image, F, B, alpha, sizes[1])[0]
 
 
-def multilevel(image: np.ndarray, alpha: np.ndarray) -> np.ndarray:
-    """Multi-level foreground estimation (Germer et al. 2020), PyMatting defaults."""
-    from pymatting import estimate_foreground_ml
-
-    F = estimate_foreground_ml(image.astype(np.float64), alpha.astype(np.float64))
-    return np.clip(F, 0, 1).astype(np.float32)
-
-
-def blur_sizes(params: dict, long_side: int) -> tuple[int, int]:
-    k1, k2 = params["blur_size_1"], params["blur_size_2"]
-    if params.get("blur_sizes_scaled"):
-        f = long_side / 1024
-        k1, k2 = max(1, round_half_up(k1 * f)), max(1, round_half_up(k2 * f))
-    return int(k1), int(k2)
-
-
-def foreground(image, alpha, band, method: str, sizes=(90, 6), strip_rows: int = STRIP_ROWS):
+def foreground(image, alpha, band, sizes=(90, 6), strip_rows: int = STRIP_ROWS):
     """Foreground colors for band pixels; every other pixel keeps the source color.
 
     Blur fusion only touches strips that contain band pixels. The halo of
     max(sizes) rows covers both passes (sizes[0]//2 + sizes[1]//2), so the
-    strips match a whole-image run. Multi-level is a global solve and always
-    runs on the whole image.
+    strips match a whole-image run.
     """
     F = image.copy()
     if not band.any():
         return F
-    if method == "multilevel":
-        F[band] = multilevel(image, alpha)[band]
-        return F
-    if method != "blur_fusion":
-        raise ValueError(f"unknown foreground method {method!r}")
     h = image.shape[0]
     halo = max(sizes)
     for y0 in range(0, h, strip_rows):
@@ -331,13 +299,13 @@ def guide_image(src: common.Source) -> np.ndarray:
 def refine_alpha(src: common.Source, a0: np.ndarray, params: dict, plain_alpha: bool = False,
                  I: Optional[np.ndarray] = None) -> np.ndarray:
     """The refined alpha, or with plain_alpha (--refine colors and none) the
-    plain upsampled one, then source alpha and snapping."""
+    plain upsampled one, then source alpha."""
     if plain_alpha:
         alpha = np.clip(bilinear_resize(a0, src.height, src.width), 0, 1)
     else:
         I = guide_image(src) if I is None else I
         alpha = guided_alpha(I, a0, params, max(src.height, src.width))
-    return apply_source_alpha_and_snap(alpha, src.alpha, src.maxval, params["tau0"], params["tau1"])
+    return apply_source_alpha(alpha, src.alpha, src.maxval)
 
 
 def quantize_alpha(alpha: np.ndarray, maxval: int) -> np.ndarray:
@@ -346,7 +314,7 @@ def quantize_alpha(alpha: np.ndarray, maxval: int) -> np.ndarray:
 
 
 def refine(src: common.Source, a0: np.ndarray, params: dict, no_refine: bool = False,
-           method: Optional[str] = None, out_bits: Optional[int] = None, plain_alpha: bool = False):
+           out_bits: Optional[int] = None, plain_alpha: bool = False):
     """Returns (alpha, F, alpha_q) for one image. no_refine is --refine none;
     plain_alpha alone is --refine colors (plain alpha, estimated colors)."""
     I = guide_image(src)
@@ -356,8 +324,8 @@ def refine(src: common.Source, a0: np.ndarray, params: dict, no_refine: bool = F
     if no_refine:
         return alpha, I, aq
     band = (aq > 0) & (aq < M)
-    sizes = blur_sizes(params, max(src.height, src.width))
-    return alpha, foreground(I, alpha, band, method or params["foreground"], sizes), aq
+    sizes = (params["blur_size_1"], params["blur_size_2"])
+    return alpha, foreground(I, alpha, band, sizes), aq
 
 
 def convert_depth(px: np.ndarray, out_bits: int) -> np.ndarray:
@@ -378,36 +346,3 @@ def compose(src: common.Source, F: np.ndarray, aq: np.ndarray, out_bits: Optiona
     color = np.where((aq == M)[..., None], convert_depth(src.pixels, out_bits), Fq)
     color[aq == 0] = 0
     return np.concatenate([color, aq.astype(dtype)[..., None]], axis=-1)
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("inputs", nargs="+", type=Path)
-    ap.add_argument("-o", "--output", type=Path, required=True, help="output directory")
-    ap.add_argument("--params", type=Path)
-    ap.add_argument("--refine", choices=["full", "colors", "none"], default="full")
-    ap.add_argument("--no-refine", action="store_true", help="the same as --refine none")
-    ap.add_argument("--foreground", choices=["blur_fusion", "multilevel"])
-    ap.add_argument("--depth", type=int, choices=[8, 16])
-    args = ap.parse_args()
-
-    params = common.load_params(args.params)
-    args.output.mkdir(parents=True, exist_ok=True)
-    for path in args.inputs:
-        t0 = time.perf_counter()
-        src = common.decode(path)
-        _, F, aq = refine(src, common.load_cached_a0(path), params, args.no_refine or args.refine == "none",
-                          args.foreground, args.depth, plain_alpha=args.refine == "colors")
-        out = compose(src, F, aq, args.depth)
-        dst = args.output / f"{path.stem}_nobg.png"
-        common.write_png(dst, out, icc=src.icc, exif=common.exif_with_orientation_1(src.exif),
-                         level=params.get("png_level", 2))
-        M = np.iinfo(out.dtype).max
-        band = np.count_nonzero((aq > 0) & (aq < M))
-        print(f"{path} -> {dst}: {src.width}x{src.height}, {out.dtype}, "
-              f"{band} edge pixels, {time.perf_counter() - t0:.2f}s")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

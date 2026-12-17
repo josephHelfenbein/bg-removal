@@ -6,14 +6,9 @@
 
 namespace bgremove {
 
-struct Snap {
-  double tau0 = 0;  // alpha below this becomes 0
-  double tau1 = 0;  // alpha above 1 - tau1 becomes 1
-};
-
-// Clamps rows [y0, y1) of the full-size alpha, multiplies in the source's own
-// alpha if it has one, and snaps. `alpha` points at row y0.
-void finalize_alpha(const Image& src, float* alpha, int y0, int y1, const Snap& snap);
+// Clamps rows [y0, y1) of the full-size alpha and multiplies in the source's
+// own alpha if it has one. `alpha` points at row y0.
+void finalize_alpha(const Image& src, float* alpha, int y0, int y1);
 
 // Alpha quantized to `bits`: floor(alpha * M + 0.5).
 inline uint32_t quantize(float alpha, uint32_t maxval) { return uint32_t(double(alpha) * maxval + 0.5); }

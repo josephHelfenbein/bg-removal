@@ -14,18 +14,14 @@ Out convert(In v) {
 }
 
 template <class In>
-void finalize(const Image& src, float* alpha, int y0, int y1, const Snap& snap) {
+void finalize(const Image& src, float* alpha, int y0, int y1) {
   const int c = src.channels, s = src.samples();
   const float maxval = float(src.maxval());
-  // NumPy compares the float32 alpha against float32 copies of the thresholds.
-  const float lo = float(snap.tau0), hi = float(1.0 - snap.tau1);
   for (int y = y0; y < y1; ++y) {
     const In* p = src.row<In>(y);
     for (int x = 0; x < src.width; ++x, p += s, ++alpha) {
       float a = std::clamp(*alpha, 0.0f, 1.0f);
       if (src.has_alpha) a *= float(p[c]) / maxval;
-      if (a < lo) a = 0.0f;
-      if (a > hi) a = 1.0f;
       *alpha = a;
     }
   }
@@ -64,9 +60,9 @@ void compose_from(const Image& src, const float* alpha, const float* F, int y0, 
 
 }  // namespace
 
-void finalize_alpha(const Image& src, float* alpha, int y0, int y1, const Snap& snap) {
-  if (src.bits == 16) finalize<uint16_t>(src, alpha, y0, y1, snap);
-  else finalize<uint8_t>(src, alpha, y0, y1, snap);
+void finalize_alpha(const Image& src, float* alpha, int y0, int y1) {
+  if (src.bits == 16) finalize<uint16_t>(src, alpha, y0, y1);
+  else finalize<uint8_t>(src, alpha, y0, y1);
 }
 
 void compose_rows(const Image& src, const float* alpha, const float* F, int y0, int y1,

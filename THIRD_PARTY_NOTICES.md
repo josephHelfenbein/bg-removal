@@ -1,34 +1,30 @@
 # Third-party notices
 
-bgremove is built on the software and model below. The Linux release tarball
-contains bgremove itself and ONNX Runtime's libraries; ONNX Runtime's own notices for
-the code it includes are in `onnxruntime-ThirdPartyNotices.txt` next to this file. On
-Linux the image libraries and libcurl are the system's, linked at run time. The macOS
-tarball also ships the image libraries in `lib/`, copied from Homebrew, with libtiff's
-zstd and liblzma; libcurl is the one macOS comes with. The model files are not in
-either tarball: `bgremove download-model` fetches them.
+BG Remove is built on the software and model below. The Linux tarball contains the app,
+the model and ONNX Runtime's libraries; ONNX Runtime's own notices for the code it
+includes are in `onnxruntime-ThirdPartyNotices.txt` next to this file. On Linux the image
+libraries and Qt are the system's, linked at run time. The macOS app, BG Remove.app,
+ships everything it loads (see below).
 
-| Component | Version | License | How bgremove uses it |
+| Component | Version | License | How BG Remove uses it |
 | --- | --- | --- | --- |
-| BiRefNet weights (`ZhengPeng7/BiRefNet`, `ZhengPeng7/BiRefNet_lite`) | revisions in `tools/MODEL.lock` | MIT | converted to ONNX, downloaded by `download-model` |
-| ONNX Runtime | 1.32.0 | MIT | shipped in `lib/` |
-| libjpeg-turbo | 3.2.0 | IJG, BSD-3-Clause, zlib | system library; shipped in `lib/` on macOS |
-| libspng | 0.7.4 | BSD-2-Clause | system library; shipped in `lib/` on macOS |
-| libwebp, libwebpmux, libsharpyuv | 1.6.0 | BSD-3-Clause | system library; shipped in `lib/` on macOS |
-| libtiff | 4.7.2 | libtiff (BSD-style) | system library; shipped in `lib/` on macOS |
-| Little CMS | 2.19 | MIT | system library; shipped in `lib/` on macOS |
-| zlib-ng | 2.3.3 | zlib | system library; shipped in `lib/` on macOS |
-| zstd | 1.5.7 | BSD-3-Clause (chosen of BSD-3-Clause or GPL-2.0) | libtiff's; shipped in `lib/` on macOS |
-| liblzma (XZ Utils) | 5.8 | 0BSD | libtiff's; shipped in `lib/` on macOS |
-| libcurl | 8.22.0 | curl (MIT-style) | system library, `download-model` only |
+| BiRefNet weights (`ZhengPeng7/BiRefNet`) | revision in `tools/MODEL.lock` | MIT | downloaded from Hugging Face and converted to ONNX when the app is built; shipped with the app |
+| ONNX Runtime | 1.32.0 | MIT | shipped |
+| libjpeg-turbo | 3.2.0 | IJG, BSD-3-Clause, zlib | system library; shipped on macOS |
+| libspng | 0.7.4 | BSD-2-Clause | system library; shipped on macOS |
+| libwebp, libwebpmux, libsharpyuv | 1.6.0 | BSD-3-Clause | system library; shipped on macOS |
+| libtiff | 4.7.2 | libtiff (BSD-style) | system library; shipped on macOS |
+| Little CMS | 2.19 | MIT | system library; shipped on macOS |
+| zlib-ng | 2.3.3 | zlib | system library; shipped on macOS |
+| zstd | 1.5.7 | BSD-3-Clause (chosen of BSD-3-Clause or GPL-2.0) | libtiff's; shipped on macOS |
+| liblzma (XZ Utils) | 5.8 | 0BSD | libtiff's; shipped on macOS |
 | CUDA, cuDNN, TensorRT | 13.x, 9.x, 10.14 | NVIDIA proprietary | not shipped; installed by the user |
 
-**The desktop app, BG Remove.app**, contains everything in the macOS tarball except
-libcurl, plus the general model (`Contents/Resources/models`), Qt and the libraries
-Homebrew's Qt is built with, all in `Contents/Frameworks` and `Contents/PlugIns`. The
-license text of each is in `Contents/Resources/licenses/`, copied from its Homebrew
-formula when the app is packaged, with ONNX Runtime's notices beside them. The ones
-the tarball doesn't have:
+**BG Remove.app** contains the libraries above, the model (`Contents/Resources/models`),
+Qt and the libraries Homebrew's Qt is built with, all in `Contents/Frameworks` and
+`Contents/PlugIns`. The license text of each is in `Contents/Resources/licenses/`,
+copied from its Homebrew formula when the app is packaged, with ONNX Runtime's notices
+beside them. Qt and its own dependencies:
 
 | Component | Version | License | How the app uses it |
 | --- | --- | --- | --- |
@@ -56,7 +52,7 @@ RMBG-2.0 (CC BY-NC 4.0) was only ever a reference and is never shipped. GoogleTe
 the Python packages in `tools/requirements.txt` are used for development only and are
 not distributed.
 
-**NVIDIA's terms, for the record.** None of NVIDIA's files are in the tarball. If they
+**NVIDIA's terms, for the record.** None of NVIDIA's files are in the Linux tarball. If they
 were: the CUDA EULA (Attachment A) lets an application ship the listed runtime files,
 which include `libcudart`, `libcublas`, `libcublasLt` and `libcurand`. cuDNN's license,
 and the TensorRT SLA (which isn't in TensorRT's tarball; it's on NVIDIA's documentation
@@ -751,31 +747,4 @@ CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-```
-
-## libcurl
-
-```
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright (c) 1996 - 2026, Daniel Stenberg, <daniel@haxx.se>, and many
-contributors, see the THANKS file.
-
-All rights reserved.
-
-Permission to use, copy, modify, and distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright
-notice and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY RIGHTS. IN
-NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
-OR OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder shall not
-be used in advertising or otherwise to promote the sale, use or other dealings
-in this Software without prior written authorization of the copyright holder.
 ```

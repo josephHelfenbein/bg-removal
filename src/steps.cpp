@@ -49,8 +49,8 @@ OutputSpec output_spec(const Image& layout, const std::string& path, OutputForma
 }
 
 void stream_cutout(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
-                   ImageWriter& writer, RenderTimings* timings) {
-  render(src, a0, params, options, [&](const uint8_t* row) { writer.write_row(row); }, timings);
+                   ImageWriter& writer) {
+  render(src, a0, params, options, [&](const uint8_t* row) { writer.write_row(row); });
   writer.finish();
 }
 

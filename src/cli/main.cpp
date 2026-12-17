@@ -9,8 +9,6 @@
 #include "bgremove/pipeline.hpp"
 #include "bgremove/version.hpp"
 #include "cli/args.hpp"
-#include "cli/batch.hpp"
-#include "cli/download.hpp"
 
 using namespace bgremove;
 
@@ -42,15 +40,11 @@ int main(int argc, char** argv) {
       std::printf("bgremove %s\n", version());
       return 0;
     }
-    if (args.action == cli::Action::DownloadModel) return cli::download_model(args.download, args.options.precision);
-    if (args.batch) return cli::run_batch(args, load_params(args));
-    Timings timings;
-    if (!process_file(args.options, load_params(args), &timings)) {
+    if (!process_file(args.options, load_params(args))) {
       std::fprintf(stderr, "bgremove: %s exists, skipping (use --overwrite to replace it)\n",
                    args.options.output.c_str());
       return 0;
     }
-    if (args.timings) std::fprintf(stderr, "%s\n", timings.to_json().c_str());
     return 0;
   } catch (const Error& e) {
     std::fprintf(stderr, "bgremove: %s\n", e.what());

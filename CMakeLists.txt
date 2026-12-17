@@ -11,7 +11,6 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(BGREMOVE_BUILD_TESTS "Build the unit tests" ON)
-option(BGREMOVE_FUZZ "Build the libFuzzer targets (on macOS this needs Homebrew llvm)" OFF)
 option(BGREMOVE_GUI "Build BG Remove, the desktop app (needs Qt 6 Widgets)" OFF)
 # The GPU providers are compiled in only when asked for. They need an ONNX
 # Runtime built with them, such as Microsoft's GPU release.
@@ -19,8 +18,9 @@ option(BGREMOVE_ENABLE_CUDA "Enable the ONNX Runtime CUDA execution provider" OF
 option(BGREMOVE_ENABLE_TENSORRT "Enable the ONNX Runtime TensorRT execution provider" OFF)
 set(ONNXRUNTIME_ROOT "" CACHE PATH "An unpacked ONNX Runtime release (include/, lib/); empty means pkg-config")
 set(TENSORRT_ROOT "" CACHE PATH "An unpacked TensorRT release, added to the runtime search path")
-set(BGREMOVE_MODEL_URL "https://github.com/josephHelfenbein/bg-removal/releases/download/models-v1"
-    CACHE STRING "Where download-model fetches the model files from (URL/FILE)")
+set(BGREMOVE_PYTHON ${CMAKE_SOURCE_DIR}/.venv/bin/python CACHE FILEPATH "Python with tools/requirements.txt")
+set(BGREMOVE_MODEL "" CACHE FILEPATH
+    "An ONNX export of the pinned model to use; empty means export one from Hugging Face")
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
@@ -29,8 +29,6 @@ pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp libwebpmux)
 pkg_check_modules(TIFF REQUIRED IMPORTED_TARGET libtiff-4)
 pkg_check_modules(LCMS2 REQUIRED IMPORTED_TARGET lcms2)
 pkg_check_modules(ZLIBNG REQUIRED IMPORTED_TARGET zlib-ng)
-# Only the bgremove executable links libcurl, for download-model.
-pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 find_package(Threads REQUIRED)
 
 if(ONNXRUNTIME_ROOT)
@@ -67,40 +65,66 @@ else()
   set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 endif()
 
-# The tuned settings and the model hash are baked in at build time.
-# Reconfigure when either file changes.
+# The tuned settings and the model are baked in at build time. Reconfigure
+# when either file changes.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              ${CMAKE_SOURCE_DIR}/params/params.json ${CMAKE_SOURCE_DIR}/tools/MODEL.lock)
 file(READ ${CMAKE_SOURCE_DIR}/params/params.json BGREMOVE_PARAMS_JSON)
-file(STRINGS ${CMAKE_SOURCE_DIR}/tools/MODEL.lock lock_lines REGEX "^(lite_)?onnx_(fp16_)?(file|sha256) *=")
-foreach(name onnx_file onnx_sha256 onnx_fp16_file onnx_fp16_sha256)
-  set(${name} "")
-  set(lite_${name} "")
-endforeach()
+file(STRINGS ${CMAKE_SOURCE_DIR}/tools/MODEL.lock lock_lines REGEX "^onnx_(file|sha256) *=")
+set(onnx_file "")
+set(onnx_sha256 "")
 foreach(line IN LISTS lock_lines)
   if(line MATCHES "^([a-z0-9_]+) *= *([^ ]+)")
     set(${CMAKE_MATCH_1} ${CMAKE_MATCH_2})
   endif()
 endforeach()
 if(NOT onnx_file OR NOT onnx_sha256)
-  message(FATAL_ERROR "tools/MODEL.lock has no onnx_file / onnx_sha256; run tools/export_onnx.py")
+  message(FATAL_ERROR "tools/MODEL.lock has no onnx_file / onnx_sha256")
 endif()
-set(BGREMOVE_MODEL_FILE ${onnx_file})
+
+# The model: BiRefNet at the revision in tools/MODEL.lock, downloaded from
+# Hugging Face and exported to ONNX by tools/export_onnx.py the first time a
+# build tree is configured (about 450 MB to download, 7 GB of RAM for half a
+# minute). The build's copy, and its SHA-256, go into the binaries.
+if(BGREMOVE_MODEL)
+  set(BGREMOVE_MODEL_PATH ${BGREMOVE_MODEL})
+else()
+  set(BGREMOVE_MODEL_PATH ${CMAKE_BINARY_DIR}/models/${onnx_file})
+endif()
+if(NOT EXISTS ${BGREMOVE_MODEL_PATH})
+  if(BGREMOVE_MODEL)
+    message(FATAL_ERROR "BGREMOVE_MODEL is ${BGREMOVE_MODEL}, which doesn't exist")
+  endif()
+  if(NOT EXISTS ${BGREMOVE_PYTHON})
+    message(FATAL_ERROR "Exporting the model needs Python with tools/requirements.txt, and there's none at "
+                        "${BGREMOVE_PYTHON}. Make the venv (see the README) or set -DBGREMOVE_PYTHON=..., "
+                        "or pass an exported model with -DBGREMOVE_MODEL=...")
+  endif()
+  message(STATUS "Exporting the model from Hugging Face to ${BGREMOVE_MODEL_PATH}")
+  execute_process(COMMAND ${BGREMOVE_PYTHON} ${CMAKE_SOURCE_DIR}/tools/export_onnx.py ${BGREMOVE_MODEL_PATH}
+                  RESULT_VARIABLE export_result)
+  if(NOT export_result EQUAL 0)
+    message(FATAL_ERROR "tools/export_onnx.py failed (${export_result})")
+  endif()
+endif()
+# The packaging scripts read it from the cache.
+set(BGREMOVE_MODEL_PATH ${BGREMOVE_MODEL_PATH} CACHE INTERNAL "The model the build uses")
+file(SHA256 ${BGREMOVE_MODEL_PATH} BGREMOVE_MODEL_SHA256)
+if(NOT BGREMOVE_MODEL_SHA256 STREQUAL onnx_sha256)
+  message(WARNING "${BGREMOVE_MODEL_PATH} has SHA-256 ${BGREMOVE_MODEL_SHA256}, not the reference export's "
+                  "${onnx_sha256} from tools/MODEL.lock. It's used anyway; the model tests check it against "
+                  "PyTorch.")
+endif()
 configure_file(src/embedded.hpp.in ${CMAKE_BINARY_DIR}/generated/embedded.hpp @ONLY)
 
 set(BGREMOVE_WARNINGS -Wall -Wextra -Wpedantic)
 
-# Decoding, encoding and metadata. Kept separate so the fuzz targets don't
-# need ONNX Runtime.
-set(BGREMOVE_IO_SOURCES
+set(BGREMOVE_CORE_SOURCES
   src/io/color.cpp
   src/io/decode.cpp
   src/io/encode.cpp
   src/io/metadata.cpp
   src/io/sha256.cpp
-)
-set(BGREMOVE_CORE_SOURCES
-  ${BGREMOVE_IO_SOURCES}
   src/edits.cpp
   src/infer/gpu.cpp
   src/infer/postprocess.cpp
@@ -116,8 +140,6 @@ set(BGREMOVE_CORE_SOURCES
   src/steps.cpp
   src/version.cpp
 )
-set(BGREMOVE_IO_LIBS PkgConfig::TURBOJPEG PkgConfig::SPNG PkgConfig::WEBP PkgConfig::TIFF
-    PkgConfig::LCMS2 PkgConfig::ZLIBNG Threads::Threads)
 
 add_library(bgremove_core STATIC ${BGREMOVE_CORE_SOURCES})
 target_include_directories(bgremove_core
@@ -130,27 +152,14 @@ target_compile_definitions(bgremove_core PRIVATE BGREMOVE_VERSION="${PROJECT_VER
 target_compile_definitions(bgremove_core PUBLIC
   $<$<BOOL:${BGREMOVE_ENABLE_CUDA}>:BGREMOVE_HAVE_CUDA>
   $<$<BOOL:${BGREMOVE_ENABLE_TENSORRT}>:BGREMOVE_HAVE_TENSORRT>)
-target_link_libraries(bgremove_core PUBLIC ${BGREMOVE_IO_LIBS} ${BGREMOVE_ORT} ${CMAKE_DL_LIBS})
+target_link_libraries(bgremove_core PUBLIC PkgConfig::TURBOJPEG PkgConfig::SPNG PkgConfig::WEBP PkgConfig::TIFF
+                      PkgConfig::LCMS2 PkgConfig::ZLIBNG Threads::Threads ${BGREMOVE_ORT} ${CMAKE_DL_LIBS})
 
-add_executable(bgremove src/cli/main.cpp src/cli/args.cpp src/cli/batch.cpp src/cli/download.cpp)
+# The command-line tool, for development and the tests. It isn't installed.
+add_executable(bgremove src/cli/main.cpp src/cli/args.cpp)
 target_include_directories(bgremove PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(bgremove PRIVATE bgremove_core PkgConfig::CURL)
+target_link_libraries(bgremove PRIVATE bgremove_core)
 target_compile_definitions(bgremove PRIVATE BGREMOVE_VERSION="${PROJECT_VERSION}")
-
-# cmake --install: the binary, and with ONNXRUNTIME_ROOT the ONNX Runtime
-# libraries it was built against, providers included (ONNX Runtime loads them
-# from its own folder). CUDA, cuDNN and TensorRT stay the system's. On macOS,
-# tools/package_macos.sh adds the image libraries afterwards.
-install(TARGETS bgremove RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-if(ONNXRUNTIME_ROOT)
-  file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so
-       ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.[0-9]*.dylib)  # not the unversioned copy nothing loads
-  install(FILES ${ort_libs} DESTINATION ${CMAKE_INSTALL_LIBDIR})
-  install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME onnxruntime-LICENSE.txt)
-  install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}
-          RENAME onnxruntime-ThirdPartyNotices.txt)
-endif()
-install(FILES README.md THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 target_compile_options(bgremove PRIVATE ${BGREMOVE_WARNINGS})
 
 # BG Remove, the desktop app. Its code is a library so the tests can drive the
@@ -182,13 +191,26 @@ if(BGREMOVE_GUI)
   set_target_properties(bgremove_app PROPERTIES AUTOMOC ON)
   target_compile_options(bgremove_app PRIVATE ${BGREMOVE_WARNINGS})
 
-  # On Linux the app is bin/bg-remove, with a .desktop file named like the one
-  # main.cpp gives Qt. Qt comes from the system; tools/package_linux.sh --app
-  # adds the model to share/bgremove/models, where model_file.cpp looks.
-  if(NOT APPLE AND NOT WIN32)
+  # On Linux, cmake --install lays the app out the way tools/package_linux.sh
+  # packs it: bin/bg-remove, a .desktop file named like the one main.cpp gives
+  # Qt, the model in share/bgremove/models (where model_file.cpp looks) and,
+  # with ONNXRUNTIME_ROOT, the ONNX Runtime libraries the app was built
+  # against in lib/, providers included, since ONNX Runtime loads them from
+  # its own folder. Qt, CUDA, cuDNN and TensorRT stay the system's. On macOS,
+  # tools/package_macos.sh makes the .app instead.
+  if(NOT APPLE)
     set_target_properties(bgremove_app PROPERTIES OUTPUT_NAME bg-remove)
     install(TARGETS bgremove_app RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES src/gui/com.josephhelfenbein.bgremove.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES ${BGREMOVE_MODEL_PATH} DESTINATION ${CMAKE_INSTALL_DATADIR}/bgremove/models RENAME ${onnx_file})
+    if(ONNXRUNTIME_ROOT)
+      file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so)
+      install(FILES ${ort_libs} DESTINATION ${CMAKE_INSTALL_LIBDIR})
+      install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME onnxruntime-LICENSE.txt)
+      install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}
+              RENAME onnxruntime-ThirdPartyNotices.txt)
+    endif()
+    install(FILES README.md THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
   endif()
 endif()
 
@@ -197,17 +219,7 @@ if(BGREMOVE_BUILD_TESTS)
   find_package(GTest REQUIRED)
   include(GoogleTest)
 
-  set(BGREMOVE_PYTHON ${CMAKE_SOURCE_DIR}/.venv/bin/python CACHE FILEPATH "Python with tools/requirements.txt")
-  set(BGREMOVE_TEST_MODEL ${CMAKE_SOURCE_DIR}/work/models/${BGREMOVE_MODEL_FILE}
-      CACHE FILEPATH "ONNX model for the inference tests")
-  # The FP16 copy for the CUDA FP16 test; -DBGREMOVE_TEST_MODEL_FP16=... to override.
-  if(NOT DEFINED BGREMOVE_TEST_MODEL_FP16 AND onnx_fp16_file)
-    set(BGREMOVE_TEST_MODEL_FP16 ${CMAKE_SOURCE_DIR}/work/models/${onnx_fp16_file})
-  endif()
-  # The lite model, which the download tests serve over loopback because it's small.
-  if(NOT DEFINED BGREMOVE_TEST_MODEL_LITE AND lite_onnx_file)
-    set(BGREMOVE_TEST_MODEL_LITE ${CMAKE_SOURCE_DIR}/work/models/${lite_onnx_file})
-  endif()
+  set(BGREMOVE_TEST_MODEL ${BGREMOVE_MODEL_PATH} CACHE FILEPATH "ONNX model for the inference tests")
   set(golden_dir ${CMAKE_BINARY_DIR}/golden)
   set(have_model FALSE)
   if(EXISTS ${BGREMOVE_TEST_MODEL})
@@ -236,8 +248,6 @@ if(BGREMOVE_BUILD_TESTS)
     target_compile_definitions(${name} PRIVATE
       BGREMOVE_GOLDEN_DIR="${golden_dir}"
       BGREMOVE_TEST_MODEL="${BGREMOVE_TEST_MODEL}"
-      BGREMOVE_TEST_MODEL_FP16="${BGREMOVE_TEST_MODEL_FP16}"
-      BGREMOVE_TEST_MODEL_LITE="${BGREMOVE_TEST_MODEL_LITE}"
       BGREMOVE_EXE="$<TARGET_FILE:bgremove>")
     add_dependencies(${name} bgremove)
     gtest_discover_tests(${name} PROPERTIES FIXTURES_REQUIRED golden)
@@ -247,7 +257,6 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_cli.cpp
     tests/test_compose.cpp
     tests/test_decode.cpp
-    tests/test_download.cpp
     tests/test_edits.cpp
     tests/test_encode.cpp
     tests/test_metadata.cpp
@@ -283,32 +292,3 @@ if(BGREMOVE_BUILD_TESTS)
   endif()
 endif()
 
-if(BGREMOVE_FUZZ)
-  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    message(FATAL_ERROR "BGREMOVE_FUZZ needs clang with libFuzzer")
-  endif()
-  # UBSan's "function" check breaks C++ exception unwinding when ASan is on
-  # and lld links on macOS, so it's left out.
-  set(sanitizers -fsanitize=address,undefined -fno-sanitize=function -fno-omit-frame-pointer)
-  set(fuzz_link ${sanitizers} -fsanitize=fuzzer)
-  if(APPLE)
-    # Apple's ld can't link objects from a newer Homebrew LLVM; use lld.
-    find_program(BGREMOVE_LLD ld64.lld REQUIRED)
-    list(APPEND fuzz_link -fuse-ld=lld)
-  endif()
-  add_library(bgremove_io_fuzz STATIC ${BGREMOVE_IO_SOURCES})
-  target_include_directories(bgremove_io_fuzz PUBLIC ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
-  target_compile_options(bgremove_io_fuzz PRIVATE ${BGREMOVE_WARNINGS} ${sanitizers} -fsanitize=fuzzer-no-link)
-  target_link_libraries(bgremove_io_fuzz PUBLIC ${BGREMOVE_IO_LIBS})
-  foreach(target jpeg png webp tiff exif)
-    if(target STREQUAL exif)
-      add_executable(fuzz_exif fuzz/fuzz_exif.cpp)
-    else()
-      add_executable(fuzz_${target} fuzz/fuzz_decode.cpp)
-      target_compile_definitions(fuzz_${target} PRIVATE FUZZ_FORMAT_${target})
-    endif()
-    target_link_libraries(fuzz_${target} PRIVATE bgremove_io_fuzz)
-    target_compile_options(fuzz_${target} PRIVATE ${BGREMOVE_WARNINGS} ${sanitizers} -fsanitize=fuzzer)
-    target_link_options(fuzz_${target} PRIVATE ${fuzz_link})
-  endforeach()
-endif()

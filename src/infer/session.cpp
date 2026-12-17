@@ -33,8 +33,7 @@ std::string env(const char* name) {
 std::string short_ep_name(const std::string& ep) {
   static const std::map<std::string, std::string> names = {{"TensorrtExecutionProvider", "TensorRT"},
                                                            {"CUDAExecutionProvider", "CUDA"},
-                                                           {"CPUExecutionProvider", "CPU"},
-                                                           {"DmlExecutionProvider", "DirectML"}};
+                                                           {"CPUExecutionProvider", "CPU"}};
   const auto it = names.find(ep);
   return it == names.end() ? ep : it->second;
 }
@@ -68,11 +67,9 @@ std::string placement(const Ort::Session& session) {
 }
 
 // File names in the engine cache change with everything that makes an old
-// engine wrong: the model, the TensorRT version, the GPU and the precision.
-std::string engine_cache_prefix(const std::string& model_sha256, const std::string& trt, const std::string& gpu,
-                                Precision precision) {
-  std::string name = "birefnet_" + model_sha256.substr(0, 16) + "_trt" + trt + "_" + gpu + "_" +
-                     (precision == Precision::Fp16 ? "fp16" : "fp32");
+// engine wrong: the model, the TensorRT version and the GPU.
+std::string engine_cache_prefix(const std::string& model_sha256, const std::string& trt, const std::string& gpu) {
+  std::string name = "birefnet_" + model_sha256.substr(0, 16) + "_trt" + trt + "_" + gpu;
   for (char& ch : name) {
     if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '.' && ch != '-') ch = '_';
   }
@@ -87,56 +84,29 @@ const char* device_name(Device device) {
     case Device::Cpu: return "cpu";
     case Device::Cuda: return "cuda";
     case Device::TensorRT: return "tensorrt";
-    case Device::DirectML: return "dml";
   }
   return "?";
 }
 
-std::string model_cache_dir() {
-#if defined(_WIN32)
-  return (fs::path(env("LOCALAPPDATA")) / "bgremove" / "models").string();
-#elif defined(__APPLE__)
-  return (fs::path(env("HOME")) / "Library" / "Caches" / "bgremove" / "models").string();
+std::string cache_dir() {
+#if defined(__APPLE__)
+  return (fs::path(env("HOME")) / "Library" / "Caches" / "bgremove").string();
 #else
   const std::string xdg = env("XDG_CACHE_HOME");
   const fs::path base = xdg.empty() ? fs::path(env("HOME")) / ".cache" : fs::path(xdg);
-  return (base / "bgremove" / "models").string();
+  return (base / "bgremove").string();
 #endif
 }
 
-const embedded::Model* named_model(const std::string& name) {
-  for (const embedded::Model& m : embedded::kModels) {
-    if (name == m.name) return &m;
+ModelFile resolve_model(const std::string& spec) {
+  if (spec != "general") {
+    if (!fs::is_regular_file(spec)) model_error("no model file at " + spec);
+    return {spec, ""};
   }
-  return nullptr;
-}
-
-ModelFile resolve_model(const std::string& spec, bool fp16_copy) {
-  const embedded::Model* named = named_model(spec);
-  if (!named) {
-    // A path's FP16 copy sits next to it, named the way tools/convert_fp16.py
-    // names it, unless the path already is one.
-    fs::path path(spec);
-    const std::string stem = path.stem().string();
-    const bool is_fp16 = stem.size() > 5 && stem.compare(stem.size() - 5, 5, "_fp16") == 0;
-    if (fp16_copy && !is_fp16) path = path.parent_path() / (stem + "_fp16" + path.extension().string());
-    if (!fs::is_regular_file(path)) {
-      model_error(fp16_copy && !is_fp16 ? "no FP16 copy of " + spec + " at " + path.string() +
-                                              "; tools/convert_fp16.py makes it"
-                                        : "no model file at " + spec);
-    }
-    return {path.string(), ""};
-  }
-  const std::string file = fp16_copy ? named->fp16_file : named->file;
-  const std::string want = fp16_copy ? named->fp16_sha256 : named->sha256;
-  if (file.empty()) {
-    model_error(std::string("this build has no ") + (fp16_copy ? "FP16 copy of the " : "") + spec +
-                " model in tools/MODEL.lock");
-  }
-  const std::string path = (fs::path(model_cache_dir()) / file).string();
+  const std::string want = embedded::kModelSha256;
+  const std::string path = embedded::kBuildModel;
   if (!fs::is_regular_file(path)) {
-    model_error("no model at " + path + ". Run bgremove download-model " + spec +
-                (fp16_copy ? " --precision fp16" : "") + ", or pass --model PATH.");
+    model_error("no model at " + path + "; configuring the build exports it. Or pass --model PATH.");
   }
   std::string digest;
   try {
@@ -146,7 +116,8 @@ ModelFile resolve_model(const std::string& spec, bool fp16_copy) {
   }
   if (digest != want) {
     model_error(path + " has SHA-256 " + digest + ", expected " + want +
-                " (tools/MODEL.lock). Refusing to use it; bgremove download-model " + spec + " fetches it again.");
+                ", the hash it had when the build exported it. Refusing to use it; delete it and configure the "
+                "build again to export it again.");
   }
   return {path, digest};
 }
@@ -159,19 +130,16 @@ struct Session::Impl {
 
   // Builds a session on one provider. Throws Error(Model) if the provider
   // isn't there or can't take the model.
-  void open(const ModelFile& file, Device dev, Precision precision, int threads);
+  void open(const ModelFile& file, Device dev, int threads);
 };
 
-void Session::Impl::open(const ModelFile& file, Device dev, Precision precision, int threads) {
-  const bool fp16 = precision == Precision::Fp16;
-  if (dev == Device::DirectML) model_error("DirectML is only available on Windows");
+void Session::Impl::open(const ModelFile& file, Device dev, int threads) {
 #if !defined(BGREMOVE_HAVE_CUDA)
   if (dev == Device::Cuda) model_error("this build doesn't have the CUDA provider");
 #endif
 #if !defined(BGREMOVE_HAVE_TENSORRT)
   if (dev == Device::TensorRT) model_error("this build doesn't have the TensorRT provider");
 #endif
-  if (dev == Device::Cpu && fp16) model_error("the CPU provider only runs FP32");
 
   try {
     Ort::SessionOptions options;
@@ -181,8 +149,9 @@ void Session::Impl::open(const ModelFile& file, Device dev, Precision precision,
     options.AddConfigEntry("session.use_deterministic_compute", "1");
     options.AddConfigEntry("session.record_ep_graph_assignment_info", "1");
     // With the memory pattern on, each run's planned block lands on top of
-    // what the last one left in the arena: in batch mode CUDA went from 4.3 to
-    // 8.4 GB and the CPU from 5.4 to 7.8 GB, for no gain in speed.
+    // what the last one left in the arena, so a session that runs image after
+    // image, as the app's does, grew from 4.3 to 8.4 GB on CUDA and from 5.4 to
+    // 7.8 GB on the CPU, for no gain in speed.
     options.DisableMemPattern();
 
     if (dev == Device::TensorRT) {
@@ -191,14 +160,13 @@ void Session::Impl::open(const ModelFile& file, Device dev, Precision precision,
       const std::string gpu = gpu_description();
       if (gpu.empty()) model_error("NVML couldn't describe GPU 0");
       const std::string sha = file.sha256.empty() ? sha256_file(file.path) : file.sha256;
-      const fs::path cache = fs::path(model_cache_dir()) / "tensorrt";
+      const fs::path cache = fs::path(cache_dir()) / "tensorrt";
       fs::create_directories(cache);
       Ort::TensorRTProviderOptions trt_options;
       trt_options.Update({{"device_id", "0"},
-                          {"trt_fp16_enable", fp16 ? "1" : "0"},
                           {"trt_engine_cache_enable", "1"},
                           {"trt_engine_cache_path", cache.string()},
-                          {"trt_engine_cache_prefix", engine_cache_prefix(sha, trt, gpu, precision)},
+                          {"trt_engine_cache_prefix", engine_cache_prefix(sha, trt, gpu)},
                           {"trt_timing_cache_enable", "1"},
                           {"trt_timing_cache_path", cache.string()}});
       options.AppendExecutionProvider_TensorRT_V2(*trt_options);
@@ -206,8 +174,7 @@ void Session::Impl::open(const ModelFile& file, Device dev, Precision precision,
     if (dev == Device::TensorRT || dev == Device::Cuda) {
       // TensorRT's leftovers go to CUDA. No TF32, and cuDNN's default
       // convolution algorithm instead of a search: the same kernels every run,
-      // just as fast in FP32 and a third of the memory in FP16. Update()
-      // resets any key it isn't given.
+      // and just as fast. Update() resets any key it isn't given.
       Ort::CUDAProviderOptions cuda_options;
       cuda_options.Update({{"device_id", "0"}, {"use_tf32", "0"}, {"cudnn_conv_algo_search", "DEFAULT"}});
       options.AppendExecutionProvider_CUDA_V2(*cuda_options);
@@ -225,21 +192,18 @@ Session::Session(const std::string& model, const SessionConfig& config) : impl_(
   // Without this TensorRT may build TF32 kernels for FP32 layers, and the
   // engine cache name wouldn't show it. The CUDA provider has its own switch.
   setenv("NVIDIA_TF32_OVERRIDE", "0", 1);
-  const bool fp16 = config.precision == Precision::Fp16;
 
   // A missing or wrong model file is the same on every provider, so it
-  // fails here. Only CUDA in FP16 needs a different file.
-  ModelFile file;
+  // fails here.
+  const ModelFile file = resolve_model(model);
   std::string skipped;
   if (config.device != Device::Auto) {
-    file = resolve_model(model, fp16 && config.device == Device::Cuda);
     try {
-      impl_->open(file, config.device, config.precision, config.threads);
+      impl_->open(file, config.device, config.threads);
     } catch (const Error& e) {
       throw Error(ErrorKind::Model, std::string(device_name(config.device)) + ": " + e.what());
     }
   } else {
-    file = resolve_model(model);
     std::vector<Device> order;
 #if defined(BGREMOVE_HAVE_TENSORRT)
     order.push_back(Device::TensorRT);
@@ -247,23 +211,15 @@ Session::Session(const std::string& model, const SessionConfig& config) : impl_(
 #if defined(BGREMOVE_HAVE_CUDA)
     order.push_back(Device::Cuda);
 #endif
-#if defined(_WIN32)
-    order.push_back(Device::DirectML);
-#endif
     for (Device dev : order) {
       try {
-        const ModelFile f = fp16 && dev == Device::Cuda ? resolve_model(model, true) : file;
-        impl_->open(f, dev, config.precision, config.threads);
-        file = f;
+        impl_->open(file, dev, config.threads);
         break;
       } catch (const Error& e) {
         skipped += std::string(skipped.empty() ? "" : "; ") + device_name(dev) + ": " + e.what();
       }
     }
-    if (!impl_->session) {
-      if (fp16 && config.log) config.log("no GPU provider loaded, so the model runs in FP32 on the CPU");
-      impl_->open(file, Device::Cpu, Precision::Fp32, config.threads);
-    }
+    if (!impl_->session) impl_->open(file, Device::Cpu, config.threads);
   }
 
   try {

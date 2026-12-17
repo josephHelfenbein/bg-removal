@@ -15,8 +15,8 @@ OUT_DIR/refine/    images with a stand-in A0 (from their true alpha, so no
                    model is needed), and what refine_ref makes of them with
                    two sets of params: the float alpha and the composed PNG.
 OUT_DIR/a0/        with --a0: the reference A0 for each synthetic image as
-                   raw little-endian float32, from the infer_ref cache
-                   (computed on CPU if it isn't cached yet). nobg/ has the
+                   raw little-endian float32, from PyTorch on the CPU, cached
+                   in work/a0_cache/ by the input's SHA-256. nobg/ has the
                    alpha refine_ref --no-refine writes for it, and refined/
                    the full refined output.
 
@@ -232,7 +232,7 @@ def refine_cases(out: Path) -> list[str]:
     base = common.load_params()
     psets = {"default": base,
              "alt": dict(base, subsample_factor=2, radius_1024=4, eps=1e-3, fallback=False, soft_pass=False,
-                         tau0=0.01, tau1=0.02, blur_sizes_scaled=True)}
+                         blur_size_1=30, blur_size_2=4)}
     for name, p in psets.items():
         (out / f"{name}.json").write_text(json.dumps(p, indent=2) + "\n")
 
@@ -276,6 +276,8 @@ def synthetic_cases(out: Path, with_a0: bool) -> None:
         else:
             model = model or common.load_model("cpu")
             a0 = common.run_model(model, common.model_input(common.decode(p)), "cpu")
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            np.save(cache, a0)
         a0.astype("<f4").tofile(out / "a0" / f"{p.stem}.f32")
         src = common.decode(p)
         _, _, aq = refine_ref.refine(src, a0, params, no_refine=True)

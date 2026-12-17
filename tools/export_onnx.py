@@ -1,51 +1,39 @@
 #!/usr/bin/env python3
-"""Export the pinned weights to ONNX and check it against PyTorch.
+"""Fetch the pinned BiRefNet from Hugging Face and export it to ONNX.
 
-Input is a fixed 1x3x1024x1024 float32 tensor. The output is the last
-decoder output as logits, and the caller applies the sigmoid.
+    export_onnx.py OUT.onnx
 
-BiRefNet's decoder uses torchvision's deform_conv2d, which the exporter
-can't write out of the box. Two routes are tried, in this order:
+CMake runs this once per build tree to make the model the app bundles. It
+downloads hf_repo at hf_revision from tools/MODEL.lock into the Hugging Face
+cache, checks model.safetensors against hf_weights_sha256, loads the weights
+in FP32 on the CPU and exports a fixed 1x3x1024x1024 float32 input to the last
+decoder output as logits (the caller applies the sigmoid).
 
-    native  ONNX DeformConv (opset 19), via a custom symbolic
-    dcx     deform_conv2d_onnx_exporter, which rebuilds it from Gather ops
+BiRefNet's decoder uses torchvision's deform_conv2d, which the exporter can't
+write out of the box, so a custom symbolic maps it to ONNX DeformConv at
+opset 19, which ONNX Runtime runs natively. It uses the TorchScript exporter
+(dynamo=False), which is why torch is pinned.
 
-A route only counts if ONNX Runtime's CPU provider can run the result. The
-parity check runs both on CPU in FP32 and requires max |dA| < 1e-3 and
-mean |dA| < 1e-4 over all images. If it passes, the SHA-256 goes into
-tools/MODEL.lock. Tensor names are read back from the session. --variant lite
-does the same for BiRefNet_lite, with the lite_ keys in MODEL.lock.
-
-    export_onnx.py [--variant general|lite] [--route auto|native|dcx] [--parity IMAGES...] [--limit N]
-                   [--parity-only]
+The result is written to OUT.onnx.partial and renamed when the export is done,
+so an interrupted build doesn't leave a half-written model behind. If its
+SHA-256 isn't onnx_sha256 from the lock file, that's printed as a warning: the
+reference export was made on macOS, and other platforms may not give the same
+bytes.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 import time
+import warnings
 from pathlib import Path
 
-import numpy as np
-import torch
-
 import common
-from infer_ref import collect_inputs
 
-MAX_DIFF = 1e-3
-MEAN_DIFF = 1e-4
+OPSET = 19
 
 
-class LastOutput(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.m = model  # the name shows up in the graph, keep it short
-
-    def forward(self, x):
-        return self.m(x)[-1]
-
-
-def register_deform_conv_symbolic(opset: int) -> None:
+def register_deform_conv_symbolic() -> None:
     from torch.onnx import register_custom_op_symbolic
     from torch.onnx.symbolic_helper import parse_args
 
@@ -57,122 +45,57 @@ def register_deform_conv_symbolic(opset: int) -> None:
                     pads_i=[pad_h, pad_w, pad_h, pad_w], dilations_i=[dil_h, dil_w],
                     group_i=groups, offset_group_i=offset_groups)
 
-    register_custom_op_symbolic("torchvision::deform_conv2d", deform_conv, opset)
+    register_custom_op_symbolic("torchvision::deform_conv2d", deform_conv, OPSET)
 
 
-def export(model, out: Path, route: str) -> int:
-    if route == "native":
-        opset = 19
-        register_deform_conv_symbolic(opset)
-    else:
-        import deform_conv2d_onnx_exporter
+def check_weights(lock: dict[str, str]) -> None:
+    from huggingface_hub import hf_hub_download
 
-        opset = 17
-        deform_conv2d_onnx_exporter.register_deform_conv2d_onnx_op()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    x = torch.zeros(1, 3, common.MODEL_SIZE, common.MODEL_SIZE)
-    with torch.inference_mode():
-        torch.onnx.export(LastOutput(model).eval(), (x,), str(out), dynamo=False, opset_version=opset,
-                          input_names=["input"], output_names=["logits"], do_constant_folding=True)
-    return opset
-
-
-def ort_session(path: Path):
-    import onnxruntime as ort
-
-    opts = ort.SessionOptions()
-    opts.add_session_config_entry("session.use_deterministic_compute", "1")
-    return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
-
-
-def ort_alpha(sess, x: np.ndarray) -> np.ndarray:
-    logits = sess.run(None, {sess.get_inputs()[0].name: x})[0]
-    return (1 / (1 + np.exp(-logits[0, 0].astype(np.float64)))).astype(np.float32)
-
-
-def try_route(model, out: Path, route: str):
-    t0 = time.perf_counter()
-    opset = export(model, out, route)
-    print(f"[{route}] exported opset {opset} in {time.perf_counter() - t0:.1f}s, "
-          f"{out.stat().st_size / 1e6:.1f} MB")
-    sess = ort_session(out)
-    t0 = time.perf_counter()
-    ort_alpha(sess, np.zeros((1, 3, common.MODEL_SIZE, common.MODEL_SIZE), np.float32))
-    print(f"[{route}] ONNX Runtime CPU ran it in {time.perf_counter() - t0:.1f}s")
-    return sess, opset
-
-
-def check_parity(sess, model, images: list[Path]) -> bool:
-    print(f"parity on {len(images)} images, torch CPU vs ORT CPU, both FP32:")
-    worst, total, count = 0.0, 0.0, 0
-    for p in images:
-        x = common.model_input(common.decode(p))
-        d = np.abs(ort_alpha(sess, x.numpy()).astype(np.float64) - common.run_model(model, x, "cpu"))
-        worst, total, count = max(worst, d.max()), total + d.sum(), count + d.size
-        print(f"  {p.name}: max {d.max():.3e}, mean {d.mean():.3e}")
-    mean = total / count
-    ok = worst < MAX_DIFF and mean < MEAN_DIFF
-    print(f"overall: max {worst:.3e} (limit {MAX_DIFF:g}), mean {mean:.3e} (limit {MEAN_DIFF:g}): "
-          f"{'PASS' if ok else 'FAIL'}")
-    return ok
+    path = hf_hub_download(lock["hf_repo"], "model.safetensors", revision=lock["hf_revision"])
+    digest = common.file_sha256(path)
+    if digest != lock["hf_weights_sha256"]:
+        sys.exit(f"export_onnx.py: {path} has SHA-256 {digest}, expected {lock['hf_weights_sha256']}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--variant", choices=common.VARIANTS, default="general")
-    ap.add_argument("--out", type=Path, help="default: work/models/birefnet_VARIANT_1024.onnx")
-    ap.add_argument("--route", choices=["auto", "native", "dcx"], default="auto")
-    ap.add_argument("--parity", nargs="+", default=[str(common.WORK_DIR / "synthetic")],
-                    help="images, directories or manifests")
-    ap.add_argument("--min-images", type=int, default=5)
-    ap.add_argument("--limit", type=int, default=0, help="only use the first N parity images")
-    ap.add_argument("--parity-only", action="store_true", help="check an existing export")
+    ap.add_argument("out", type=Path)
     args = ap.parse_args()
-    args.out = args.out or common.WORK_DIR / "models" / f"birefnet_{args.variant}_1024.onnx"
-    key = lambda k: common.lock_key(k, args.variant)
+    lock = common.read_lock()
 
-    images = collect_inputs(args.parity)
-    if args.limit:
-        images = images[:args.limit]
-    if len(images) < args.min_images:
-        print(f"error: need at least {args.min_images} parity images, found {len(images)}", file=sys.stderr)
-        return 2
+    import torch
 
-    model = common.load_model("cpu", args.variant)
-    if args.parity_only:
-        sess = ort_session(args.out)
-    else:
-        sess = None
-        for route in (["native", "dcx"] if args.route == "auto" else [args.route]):
-            try:
-                sess, opset = try_route(model, args.out, route)
-                break
-            except Exception as e:
-                print(f"[{route}] failed: {type(e).__name__}: {str(e)[:500]}")
-        if sess is None:
-            print("error: no route gave a model that ONNX Runtime can run", file=sys.stderr)
-            return 4
+    class LastOutput(torch.nn.Module):
+        def __init__(self, model):
+            super().__init__()
+            self.m = model  # the name shows up in the graph, keep it short
 
-    print(args.out)
-    for t in sess.get_inputs():
-        print(f"  input  {t.name!r} {t.shape} {t.type}")
-    for t in sess.get_outputs():
-        print(f"  output {t.name!r} {t.shape} {t.type}")
-    if not check_parity(sess, model, images):
-        return 1
+        def forward(self, x):
+            return self.m(x)[-1]
 
+    # Tracing BiRefNet warns about every Python-side shape check; the input
+    # size is fixed, so none of them matter.
+    warnings.simplefilter("ignore")
+    print(f"fetching {lock['hf_repo']} at {lock['hf_revision'][:12]} from Hugging Face", flush=True)
+    check_weights(lock)
+    model = common.load_model("cpu")
+
+    print(f"exporting to {args.out}", flush=True)
+    t0 = time.perf_counter()
+    register_deform_conv_symbolic()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    partial = args.out.with_name(args.out.name + ".partial")
+    x = torch.zeros(1, 3, common.MODEL_SIZE, common.MODEL_SIZE)
+    with torch.inference_mode():
+        torch.onnx.export(LastOutput(model).eval(), (x,), str(partial), dynamo=False, opset_version=OPSET,
+                          input_names=["input"], output_names=["logits"], do_constant_folding=True)
+    partial.replace(args.out)
     digest = common.file_sha256(args.out)
-    print(f"sha256 {digest}")
-    if args.parity_only:
-        locked = common.read_lock().get(key("onnx_sha256"))
-        if digest != locked:
-            print(f"error: MODEL.lock has sha256 {locked}", file=sys.stderr)
-            return 1
-        return 0
-    for k, value in [("onnx_file", args.out.name), ("onnx_route", route),
-                     ("onnx_opset", str(opset)), ("onnx_sha256", digest)]:
-        common.write_lock_value(key(k), value)
-    print(f"updated {common.MODEL_LOCK}")
+    print(f"exported in {time.perf_counter() - t0:.0f} s, {args.out.stat().st_size / 1e6:.0f} MB, "
+          f"SHA-256 {digest}")
+    if digest != lock["onnx_sha256"]:
+        print(f"export_onnx.py: warning: that isn't the reference export's SHA-256, {lock['onnx_sha256']}",
+              file=sys.stderr)
     return 0
 
 

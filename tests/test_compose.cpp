@@ -105,17 +105,17 @@ TEST(Compose, MaskOnlyWritesJustAlpha) {
   for (size_t p = 0; p < 18; ++p) ASSERT_EQ(golden::sample(out, p), 16384);  // floor(0.25 * 65535 + 0.5)
 }
 
-TEST(FinalizeAlpha, MultipliesSourceAlphaAndSnaps) {
+TEST(FinalizeAlpha, MultipliesSourceAlphaAndClamps) {
   Image src = random_image(3, 1, 3, true, 8, 6);
   src.pixels[3] = 255, src.pixels[7] = 255, src.pixels[11] = 128;
   float a[3] = {0.001f, 0.5f, 0.999f};
-  finalize_alpha(src, a, 0, 1, Snap{4 / 255.0, 4 / 255.0});
-  EXPECT_EQ(a[0], 0.0f);
+  finalize_alpha(src, a, 0, 1);
+  EXPECT_FLOAT_EQ(a[0], 0.001f);
   EXPECT_FLOAT_EQ(a[1], 0.5f);
   EXPECT_FLOAT_EQ(a[2], 0.999f * (128.0f / 255.0f));
   float b[3] = {-0.5f, 0.5f, 1.5f};
   const Image plain = random_image(3, 1, 3, false, 8, 7);
-  finalize_alpha(plain, b, 0, 1, Snap{});
+  finalize_alpha(plain, b, 0, 1);
   EXPECT_EQ(b[0], 0.0f);
   EXPECT_EQ(b[2], 1.0f);
 }

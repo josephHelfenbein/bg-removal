@@ -7,7 +7,6 @@
 #include <filesystem>
 #include <fstream>
 
-#include "embedded.hpp"
 #include "golden.hpp"
 
 namespace fs = std::filesystem;
@@ -61,19 +60,17 @@ TEST_F(Cli, BadArgumentsExitWith2) {
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("missing.json")), 2);
   std::ofstream(dir_ / "bad.json") << R"({"eps": -1})";
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("bad.json") + " -o " + out("p.png")), 2);
-  std::ofstream(dir_ / "ml.json") << R"({"foreground": "multilevel"})";
-  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("ml.json") + " -o " + out("q.png")), 2);
+  std::ofstream(dir_ / "old.json") << R"({"tau0": 0.01})";
+  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("old.json") + " -o " + out("q.png")), 2);
   EXPECT_EQ(run(shell_quote((dir_ / "missing.png").string())), 2);
-  // A folder as INPUT needs an output folder, and not the input folder or one inside it.
-  EXPECT_EQ(run(shell_quote(dir_.string())), 2);
-  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + shell_quote(dir_.string())), 2);
-  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("sub")), 2);
-  std::ofstream(dir_ / "file.txt") << "x";
-  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("file.txt")), 2);
+  // A folder isn't an input.
+  EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("f.png")), 2);
+  // Options that are gone.
+  EXPECT_EQ(run(shell_quote(input_) + " --device dml -o " + out("d.png")), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --timings -o " + out("t.png")), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --recursive -o " + out("r.png")), 2);
-  EXPECT_EQ(run("download-model huge"), 2);
-  EXPECT_EQ(run("download-model lite general"), 2);
-  EXPECT_EQ(run("download-model lite --precision fp8"), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --precision fp16 -o " + out("f.png")), 2);
+  EXPECT_EQ(run("download-model"), 2);
 }
 
 TEST_F(Cli, BadInputExitsWith3) {
@@ -86,24 +83,10 @@ TEST_F(Cli, BadInputExitsWith3) {
 
 TEST_F(Cli, ModelProblemsExitWith4) {
   EXPECT_EQ(run(shell_quote(input_) + " --model " + out("none.onnx") + " -o " + out("a.png")), 4);
-  // CUDA in FP16 wants the _fp16 copy next to a --model path.
   std::ofstream(dir_ / "m.onnx") << "not a model";
-  EXPECT_EQ(run(shell_quote(input_) + " --model " + out("m.onnx") + " --device cuda --precision fp16 -o " + out("f.png")),
-            4);
-  // "general" with an empty cache, then with a file whose hash is wrong.
-  const fs::path home = dir_ / "home";
-  const fs::path models = home / "Library" / "Caches" / "bgremove" / "models";
-  fs::create_directories(models);
-  const std::string env = "HOME=" + shell_quote(home.string()) + " XDG_CACHE_HOME=" + shell_quote((home / ".cache").string());
-  EXPECT_EQ(run(shell_quote(input_) + " -o " + out("b.png"), env), 4);
-  for (const fs::path& d : {models, home / ".cache" / "bgremove" / "models"}) {
-    fs::create_directories(d);
-    for (const auto& m : bgremove::embedded::kModels) std::ofstream(d / m.file) << "not a model";
-  }
-  EXPECT_EQ(run(shell_quote(input_) + " -o " + out("c.png"), env), 4);
-  EXPECT_EQ(run(shell_quote(input_) + " --model lite -o " + out("c.png"), env), 4);
-  EXPECT_FALSE(fs::exists(dir_ / "c.png"));
-  EXPECT_FALSE(fs::exists(dir_ / "c.png.partial"));
+  EXPECT_EQ(run(shell_quote(input_) + " --model " + out("m.onnx") + " -o " + out("f.png")), 4);
+  EXPECT_FALSE(fs::exists(dir_ / "f.png"));
+  EXPECT_FALSE(fs::exists(dir_ / "f.png.partial"));
 }
 
 TEST_F(Cli, UnwritableOutputExitsWith5) {

@@ -1,7 +1,6 @@
 #include "refine/render.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <string>
 
 #include "bgremove/error.hpp"
@@ -14,10 +13,6 @@
 
 namespace bgremove {
 namespace {
-
-double ms_since(std::chrono::steady_clock::time_point start) {
-  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-}
 
 // Rows [y0, y1) of the source as float RGB in [0, 1], gray copied into all
 // three channels. This is the guide image the Python reference builds.
@@ -44,7 +39,9 @@ void soft_pass(const Image& src, const float* a0, const Params& params, int long
   const std::vector<float> band = band_weight(a0, params.band_radius, threads);
   Params soft_params = params;
   soft_params.radius_1024 = params.soft_radius_1024;
-  Fallback gate;  // contrast and band, no R^2 gate (DECISIONS.md, the soft pass)
+  // Contrast and band, but no R^2 gate: in dark hair against black, mixing in
+  // the model's blob where the fit was merely good left more dark pixels.
+  Fallback gate;
   gate.contrast = true;
   gate.contrast_low = params.contrast_low;
   gate.contrast_high = params.contrast_high;
@@ -89,44 +86,21 @@ std::vector<float> filtered_alpha(const Image& src, const float* a0, const Param
 std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
                                  int threads) {
   std::vector<float> alpha = filtered_alpha(src, a0, params, plain_alpha, threads);
-  const Snap snap{params.tau0, params.tau1};
   parallel_for(0, src.height, threads, [&](int lo, int hi) {
-    finalize_alpha(src, &alpha[size_t(lo) * src.width], lo, hi, snap);
+    finalize_alpha(src, &alpha[size_t(lo) * src.width], lo, hi);
   });
   return alpha;
 }
 
-void check_foreground_method(const Params& params) {
-  if (params.foreground != "blur_fusion") {
-    throw Error(ErrorKind::BadArgs, "foreground method '" + params.foreground +
-                                        "' isn't in the C++ build; only blur_fusion was ported");
-  }
-}
-
-void blur_sizes(const Params& params, int long_side, int* k1, int* k2) {
-  *k1 = params.blur_size_1;
-  *k2 = params.blur_size_2;
-  if (params.blur_sizes_scaled) {
-    const double f = long_side / 1024.0;
-    *k1 = std::max(1, round_half_up(*k1 * f));
-    *k2 = std::max(1, round_half_up(*k2 * f));
-  }
-}
-
-Renderer::Renderer(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
-                   RenderTimings* timings)
+Renderer::Renderer(const Image& src, const float* a0, const Params& params, const RenderOptions& options)
     : src_(src),
       params_(params),
       options_(options),
       foreground_(options.refine != Refine::None && !options.mask_only),
       threads_(resolve_threads(options.threads)) {
-  if (foreground_) check_foreground_method(params);
   if (options.cancel && options.cancel->load()) throw Cancelled();
-  const auto start = std::chrono::steady_clock::now();
   filtered_ = filtered_alpha(src, a0, params, options.refine != Refine::Full, threads_);
-  if (timings) timings->alpha_ms = ms_since(start);
-  blur_sizes(params, std::max(src.width, src.height), &k1_, &k2_);
-  halo_ = foreground_ ? std::max(k1_, k2_) : 0;
+  halo_ = foreground_ ? std::max(params.blur_size_1, params.blur_size_2) : 0;
   out_row_ = size_t(src.width) * (options.mask_only ? 1 : src.channels + 1) * (options.bits / 8);
 }
 
@@ -139,20 +113,19 @@ std::pair<int, int> Renderer::strips_reading(int y0, int y1) const {
 }
 
 // Rows [y0, y1) of the finished alpha, the edits on the filtered alpha and
-// then the source's alpha and snapping, into alpha_ from row crop_y0.
+// then the source's alpha, into alpha_ from row crop_y0.
 void Renderer::alpha_rows(int y0, int y1, int crop_y0, const Edits* edits) {
   const int w = src_.width;
-  const Snap snap{params_.tau0, params_.tau1};
   parallel_for(y0, y1, threads_, [&](int lo, int hi) {
     float* out = &alpha_[size_t(lo - crop_y0) * w];
     std::copy(&filtered_[size_t(lo) * w], &filtered_[size_t(hi) * w], out);
     if (edits) edits->apply(out, lo, hi);
-    finalize_alpha(src_, out, lo, hi, snap);
+    finalize_alpha(src_, out, lo, hi);
   });
 }
 
 void Renderer::render(int first, int last, const Edits* edits, const std::atomic<bool>* cancel,
-                      const std::function<void(int y, const uint8_t* row)>& emit, RenderTimings* timings) {
+                      const std::function<void(int y, const uint8_t* row)>& emit) {
   const int w = src_.width, h = src_.height;
   if (edits && (edits->width() != w || edits->height() != h)) {
     throw Error(ErrorKind::BadArgs, "the edits are " + std::to_string(edits->width()) + "x" +
@@ -181,7 +154,6 @@ void Renderer::render(int first, int last, const Edits* edits, const std::atomic
     if (band) {
       // Blur fusion on the strip plus a halo of rows above and below, the
       // same crop the Python reference uses.
-      const auto start = std::chrono::steady_clock::now();
       alpha_rows(h0, y0, h0, edits);
       alpha_rows(y1, h1, h0, edits);
       guide_.resize(size_t(h1 - h0) * w * 3);
@@ -191,9 +163,8 @@ void Renderer::render(int first, int last, const Edits* edits, const std::atomic
         if (src_.bits == 16) guide_rows<uint16_t>(src_, lo, hi, out);
         else guide_rows<uint8_t>(src_, lo, hi, out);
       });
-      blur_fusion(guide_.data(), alpha_.data(), w, h1 - h0, k1_, k2_, F_.data(), threads_, &scratch_);
+      blur_fusion(guide_.data(), alpha_.data(), w, h1 - h0, params_.blur_size_1, params_.blur_size_2, F_.data(), threads_, &scratch_);
       strip_F = &F_[size_t(y0 - h0) * w * 3];
-      if (timings) timings->foreground_ms += ms_since(start);
     }
     parallel_for(y0, y1, threads_, [&](int lo, int hi) {
       const size_t offset = size_t(lo - y0) * w;
@@ -205,9 +176,9 @@ void Renderer::render(int first, int last, const Edits* edits, const std::atomic
 }
 
 void render(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
-            const std::function<void(const uint8_t* row)>& emit, RenderTimings* timings) {
-  Renderer renderer(src, a0, params, options, timings);
-  renderer.render(0, renderer.strips(), nullptr, options.cancel, [&](int, const uint8_t* row) { emit(row); }, timings);
+            const std::function<void(const uint8_t* row)>& emit) {
+  Renderer renderer(src, a0, params, options);
+  renderer.render(0, renderer.strips(), nullptr, options.cancel, [&](int, const uint8_t* row) { emit(row); });
 }
 
 }  // namespace bgremove

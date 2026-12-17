@@ -26,11 +26,4 @@ InputFormat sniff_format(const uint8_t* data, size_t size);
 Image decode_memory(const uint8_t* data, size_t size, const DecodeOptions& options);
 Image decode_file(const std::string& path, const DecodeOptions& options);
 
-// Per-format entry points, used by the fuzz targets. These don't apply the
-// orientation.
-Image decode_jpeg(const uint8_t* data, size_t size, const DecodeOptions& options, int* orientation);
-Image decode_png(const uint8_t* data, size_t size, const DecodeOptions& options, int* orientation);
-Image decode_webp(const uint8_t* data, size_t size, const DecodeOptions& options, int* orientation);
-Image decode_tiff(const uint8_t* data, size_t size, const DecodeOptions& options, int* orientation);
-
 }  // namespace bgremove

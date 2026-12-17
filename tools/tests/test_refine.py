@@ -236,15 +236,15 @@ def test_blur_fusion_strips_match_whole_image():
     alpha = np.clip(rng.random((h, w)) * 1.4 - 0.2, 0, 1).astype(np.float32)
     band = (alpha > 0) & (alpha < 1)
     whole = rr.blur_fusion(image, alpha, (90, 6))
-    strips = rr.foreground(image, alpha, band, "blur_fusion", (90, 6), strip_rows=64)
+    strips = rr.foreground(image, alpha, band, (90, 6), strip_rows=64)
     np.testing.assert_allclose(strips[band], whole[band], atol=1e-6)
     assert np.array_equal(strips[~band], image[~band])
 
 
-def test_source_alpha_and_snap():
+def test_source_alpha():
     alpha = np.array([[0.001, 0.5, 0.999]], np.float32)
     src_a = np.array([[255, 255, 128]], np.uint8)
-    out = rr.apply_source_alpha_and_snap(alpha, src_a, 255, 4 / 255, 4 / 255)
-    np.testing.assert_allclose(out, [[0.0, 0.5, 0.999 * 128 / 255]], rtol=1e-6)
-    out = rr.apply_source_alpha_and_snap(alpha, None, 255, 4 / 255, 4 / 255)
-    np.testing.assert_allclose(out, [[0.0, 0.5, 1.0]])
+    out = rr.apply_source_alpha(alpha, src_a, 255)
+    np.testing.assert_allclose(out, [[0.001, 0.5, 0.999 * 128 / 255]], rtol=1e-6)
+    out = rr.apply_source_alpha(alpha, None, 255)
+    np.testing.assert_array_equal(out, alpha)

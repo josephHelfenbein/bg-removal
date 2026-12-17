@@ -9,45 +9,35 @@
 
 namespace bgremove {
 
-const char* device_name(Device device);  // "auto", "cpu", "cuda", "tensorrt", "dml"
+const char* device_name(Device device);  // "auto", "cpu", "cuda", "tensorrt"
 
-// Where the cached models live: ~/Library/Caches/bgremove/models on macOS,
-// $XDG_CACHE_HOME/bgremove/models (or ~/.cache/...) on Linux,
-// %LOCALAPPDATA%\bgremove\models on Windows. The TensorRT engines go there too.
-std::string model_cache_dir();
+// bgremove's cache folder, where the TensorRT engines go:
+// ~/Library/Caches/bgremove on macOS, $XDG_CACHE_HOME/bgremove (or
+// ~/.cache/bgremove) on Linux.
+std::string cache_dir();
 
 struct ModelFile {
   std::string path;
   std::string sha256;  // empty when the file wasn't hashed (--model PATH)
 };
 
-namespace embedded {
-struct Model;
-}
-
-// The model "general" or "lite" from tools/MODEL.lock, or null.
-const embedded::Model* named_model(const std::string& name);
-
-// Turns --model into a file. "general" and "lite" are the cached models and
-// must match their hash in tools/MODEL.lock. Anything else is a path, used
-// unchecked. fp16_copy picks the FP16 copy: the cached one, or for a path the
-// same name with _fp16 before the extension. Throws Error(Model).
-ModelFile resolve_model(const std::string& spec, bool fp16_copy = false);
+// Turns --model into a file. "general" is the model the build exported, and
+// must still have the hash it had then. Anything else is a path, used
+// unchecked. Throws Error(Model).
+ModelFile resolve_model(const std::string& spec);
 
 struct SessionConfig {
   Device device = Device::Cpu;
-  Precision precision = Precision::Fp32;
   int threads = 0;  // CPU provider threads; 0 means all cores
   // Gets one line naming the provider that was picked and where the graph's
   // nodes went. Null means say nothing.
   void (*log)(const std::string&) = nullptr;
 };
 
-// One ONNX Runtime session. Device::Auto tries TensorRT, CUDA, DirectML and
-// then the CPU, and keeps the first that loads. On TensorRT, nodes it can't
-// take fall back to CUDA, then the CPU. FP16 means TensorRT's FP16 flag, or
-// the FP16 copy of the model on CUDA; the CPU only runs FP32. Input and output
-// names come from the model.
+// One ONNX Runtime session. Device::Auto tries TensorRT, CUDA and then the
+// CPU, and keeps the first that loads. On TensorRT, nodes it can't
+// take fall back to CUDA, then the CPU. Every provider runs FP32. Input and
+// output names come from the model.
 class Session {
  public:
   Session(const std::string& model, const SessionConfig& config);

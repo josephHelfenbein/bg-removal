@@ -172,47 +172,6 @@ TEST(Model, CliRefinedOutputMatchesPython) {
   fs::remove_all(dir);
 }
 
-// The spec judges FP16 by MAD against ground truth, which is
-// tools/fp16_parity.py's job. This reports the raw A0 difference from FP32 on
-// the same provider and checks only that FP16 didn't overflow.
-TEST_P(ModelOn, Fp16AlphaDifferenceFromFp32) {
-  if (GetParam() == Device::Cpu) GTEST_SKIP() << "the CPU provider only runs FP32";
-  const std::string fp16_model = GetParam() == Device::Cuda ? BGREMOVE_TEST_MODEL_FP16 : BGREMOVE_TEST_MODEL;
-  if (!fs::exists(fp16_model)) GTEST_SKIP() << "no FP16 model at " << fp16_model;
-  SessionConfig config;
-  config.device = GetParam();
-  std::vector<std::vector<float>> fp32;
-  {
-    Session session(BGREMOVE_TEST_MODEL, config);
-    for (const char* name : kImages) {
-      const Image src = decode_file(golden::path(std::string("synthetic/") + name), DecodeOptions());
-      std::vector<float> input = model_tensor(model_image(src, 0, nullptr));
-      fp32.push_back(session.run(input));
-      sigmoid_in_place(fp32.back());
-    }
-  }
-  config.precision = Precision::Fp16;
-  Session session(fp16_model, config);
-  for (size_t k = 0; k < std::size(kImages); ++k) {
-    SCOPED_TRACE(kImages[k]);
-    const Image src = decode_file(golden::path(std::string("synthetic/") + kImages[k]), DecodeOptions());
-    std::vector<float> input = model_tensor(model_image(src, 0, nullptr));
-    std::vector<float> a = session.run(input);
-    sigmoid_in_place(a);
-    double sum = 0, worst = 0;
-    size_t bad = 0;
-    for (size_t i = 0; i < a.size(); ++i) {
-      if (!(a[i] >= 0.0f && a[i] <= 1.0f)) ++bad;
-      const double d = std::fabs(double(a[i]) - fp32[k][i]);
-      sum += d;
-      worst = std::max(worst, d);
-    }
-    std::printf("  %s %s: FP16 vs FP32 mean |dA| %.3e, max %.3e\n", device_name(GetParam()), kImages[k],
-                sum / double(a.size()), worst);
-    EXPECT_EQ(bad, 0u) << "values that aren't finite or are outside [0, 1]";
-  }
-}
-
 // Spec: the same input, settings and provider give byte-identical output. On
 // TensorRT the first run may build the engine and the second loads it.
 TEST_P(ModelOn, SameInputGivesTheSameBytes) {
@@ -243,106 +202,6 @@ TEST(Model, AutoPicksTheBestDeviceAndSaysSo) {
   fs::remove_all(dir);
 }
 
-// DirectML is Windows-only, so asking for it elsewhere is a provider failure.
-TEST(Model, DirectMlFailsCleanlyOffWindows) {
-#if defined(_WIN32)
-  GTEST_SKIP() << "DirectML exists here";
-#endif
-  const std::string in = golden::path("synthetic/04_gray.png");
-  const fs::path out = fs::temp_directory_path() / ("bgremove_dml_" + std::to_string(::getpid()) + ".png");
-  EXPECT_EQ(run_cli("'" + in + "' -o '" + out.string() + "' --device dml --model '" + BGREMOVE_TEST_MODEL + "'"), 4);
-  EXPECT_FALSE(fs::exists(out));
-}
-
-// Batch mode runs the same code on one session, so its outputs must be the
-// bytes single-file runs write.
-TEST(Model, BatchMatchesSingleFiles) {
-  const fs::path dir = fs::temp_directory_path() / ("bgremove_batch_" + std::to_string(::getpid()));
-  fs::create_directories(dir / "in");
-  for (const char* name : kImages) fs::copy_file(golden::path(std::string("synthetic/") + name), dir / "in" / name);
-  const std::string model = std::string(" --model '") + BGREMOVE_TEST_MODEL + "'";
-  ASSERT_EQ(run_cli("'" + (dir / "in").string() + "' -o '" + (dir / "batch").string() + "'" + model), 0);
-  for (const char* name : kImages) {
-    SCOPED_TRACE(name);
-    const std::string single = (dir / (stem(name) + "_nobg.png")).string();
-    ASSERT_EQ(run_cli("'" + (dir / "in" / name).string() + "' -o '" + single + "'" + model), 0);
-    EXPECT_EQ(golden::read_bytes((dir / "batch" / (stem(name) + "_nobg.png")).string()), golden::read_bytes(single));
-  }
-  fs::remove_all(dir);
-}
-
-namespace {
-
-// A batch folder of small images from the golden decode set.
-fs::path batch_folder(const std::string& tag) {
-  const fs::path dir = fs::temp_directory_path() / ("bgremove_" + tag + "_" + std::to_string(::getpid()));
-  fs::remove_all(dir);
-  fs::create_directories(dir / "in");
-  for (const char* name : {"png_rgb8.png", "png_gray8.png", "jpeg_orient6.jpg"}) {
-    fs::copy_file(golden::path(std::string("decode/") + name), dir / "in" / name);
-  }
-  return dir;
-}
-
-}  // namespace
-
-// A file that fails doesn't stop the batch: the rest are written, the run
-// ends with a summary, and the exit code is 1.
-TEST(Model, BatchCarriesOnAfterAFailure) {
-  const fs::path dir = batch_folder("batch_fail");
-  fs::copy_file(golden::path("decode/bad_jpeg_truncated.jpg"), dir / "in" / "broken.jpg");
-  std::ofstream(dir / "in" / "notes.txt") << "not an image, not counted";
-  const std::string log = (dir / "stderr.txt").string();
-  const std::string args = "'" + (dir / "in").string() + "' -o '" + (dir / "out").string() + "' --model '" +
-                           BGREMOVE_TEST_MODEL + "'";
-  EXPECT_EQ(run_cli(args, "2>'" + log + "'"), 1);
-  for (const char* name : {"png_rgb8_nobg.png", "png_gray8_nobg.png", "jpeg_orient6_nobg.png"}) {
-    EXPECT_TRUE(fs::exists(dir / "out" / name)) << name;
-  }
-  EXPECT_FALSE(fs::exists(dir / "out" / "broken_nobg.png"));
-  EXPECT_FALSE(fs::exists(dir / "out" / "broken_nobg.png.partial"));
-  const std::string text = read_text(log);
-  EXPECT_NE(text.find("3 written, 0 skipped, 1 failed, of 4"), std::string::npos) << text;
-  EXPECT_NE(text.find("failed: " + (dir / "in" / "broken.jpg").string()), std::string::npos) << text;
-  fs::remove_all(dir);
-}
-
-// Existing outputs are left alone, and the run counts as a success, unless
-// --overwrite is given.
-TEST(Model, BatchSkipsExistingOutputsUnlessOverwrite) {
-  const fs::path dir = batch_folder("batch_skip");
-  const std::string args = "'" + (dir / "in").string() + "' -o '" + (dir / "out").string() + "' --model '" +
-                           BGREMOVE_TEST_MODEL + "'";
-  ASSERT_EQ(run_cli(args), 0);
-  const fs::path kept = dir / "out" / "png_gray8_nobg.png";
-  std::ofstream(kept) << "left alone";
-  const std::string log = (dir / "stderr.txt").string();
-  EXPECT_EQ(run_cli(args, "2>'" + log + "'"), 0);
-  EXPECT_EQ(read_text(kept), "left alone");
-  EXPECT_NE(read_text(log).find("0 written, 3 skipped, 0 failed"), std::string::npos) << read_text(log);
-  EXPECT_EQ(run_cli(args + " --overwrite"), 0);
-  EXPECT_EQ(decode_file(kept.string(), DecodeOptions()).width, decode_file(golden::path("decode/png_gray8.png"),
-                                                                           DecodeOptions()).width);
-  fs::remove_all(dir);
-}
-
-// --recursive takes subfolders too and mirrors them under the output folder.
-TEST(Model, BatchRecursiveMirrorsSubfolders) {
-  const fs::path dir = batch_folder("batch_rec");
-  fs::create_directories(dir / "in" / "sub" / "deeper");
-  fs::rename(dir / "in" / "png_gray8.png", dir / "in" / "sub" / "png_gray8.png");
-  fs::rename(dir / "in" / "jpeg_orient6.jpg", dir / "in" / "sub" / "deeper" / "jpeg_orient6.jpg");
-  const std::string model = " --model '" + std::string(BGREMOVE_TEST_MODEL) + "'";
-  ASSERT_EQ(run_cli("'" + (dir / "in").string() + "' -o '" + (dir / "flat").string() + "'" + model), 0);
-  EXPECT_TRUE(fs::exists(dir / "flat" / "png_rgb8_nobg.png"));
-  EXPECT_FALSE(fs::exists(dir / "flat" / "sub"));
-  ASSERT_EQ(run_cli("'" + (dir / "in").string() + "' -o '" + (dir / "out").string() + "' --recursive" + model), 0);
-  EXPECT_TRUE(fs::exists(dir / "out" / "png_rgb8_nobg.png"));
-  EXPECT_TRUE(fs::exists(dir / "out" / "sub" / "png_gray8_nobg.png"));
-  EXPECT_TRUE(fs::exists(dir / "out" / "sub" / "deeper" / "jpeg_orient6_nobg.png"));
-  fs::remove_all(dir);
-}
-
 // The in-memory API writes the bytes the CLI writes for the same image.
 TEST(RemoverModel, MatchesTheCli) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_remover_cli_" + std::to_string(::getpid()));
@@ -370,8 +229,9 @@ TEST(RemoverModel, CancelStopsInferenceAndTheSessionCarriesOn) {
   config.model = BGREMOVE_TEST_MODEL;
   Remover remover(config);
   const std::string in = golden::path("synthetic/04_gray.png");
+  auto clock = std::chrono::steady_clock::now();
   const Matte first = remover.analyze(in);
-  const double full_ms = first.timings.inference_ms;
+  const double full_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clock).count();
 
   std::atomic<bool> cancel{false};
   std::thread trigger([&] {

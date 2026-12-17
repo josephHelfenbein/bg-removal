@@ -1,6 +1,5 @@
 #include "bgremove/remover.hpp"
 
-#include <chrono>
 #include <cstring>
 
 #include "bgremove/error.hpp"
@@ -14,14 +13,6 @@
 namespace bgremove {
 namespace {
 
-// Milliseconds since `last`, which moves on to now.
-double lap(std::chrono::steady_clock::time_point& last) {
-  const auto now = std::chrono::steady_clock::now();
-  const double ms = std::chrono::duration<double, std::milli>(now - last).count();
-  last = now;
-  return ms;
-}
-
 void check_cancel(const std::atomic<bool>* cancel) {
   if (cancel && cancel->load()) throw Cancelled();
 }
@@ -31,7 +22,6 @@ void check_cancel(const std::atomic<bool>* cancel) {
 Remover::Remover(const RemoverConfig& config) : config_(config) {
   SessionConfig session_config;
   session_config.device = config.device;
-  session_config.precision = config.precision;
   session_config.threads = resolve_threads(config.threads);
   session_config.log = config.log;
   session_ = std::make_unique<Session>(config.model, session_config);
@@ -44,22 +34,15 @@ Device Remover::device() const { return session_->device(); }
 Matte Remover::analyze(const std::string& path, const std::function<void(Stage)>& progress,
                        const std::atomic<bool>* cancel) {
   Matte matte;
-  Timings& t = matte.timings;
-  auto clock = std::chrono::steady_clock::now();
   check_cancel(cancel);
   if (progress) progress(Stage::Decoding);
   matte.source = decode_input(path, config_.max_megapixels);
-  t.decode_ms = lap(clock);
   check_cancel(cancel);
   std::vector<float> input = model_input(matte.source, resolve_threads(config_.threads));
-  t.preprocess_ms = lap(clock);
   check_cancel(cancel);
   if (progress) progress(Stage::Inference);
   matte.alpha = session_->run(input, cancel);
   sigmoid_in_place(matte.alpha);
-  t.inference_ms = lap(clock);
-  t.device = device_name(session_->device());
-  t.total_ms = t.decode_ms + t.preprocess_ms + t.inference_ms;
   return matte;
 }
 

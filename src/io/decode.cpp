@@ -184,6 +184,9 @@ InputFormat sniff_format(const uint8_t* d, size_t n) {
   bad_input("not a JPEG, PNG, WebP or TIFF file");
 }
 
+namespace {
+
+// One per format. These don't apply the orientation; decode_memory does.
 Image decode_jpeg(const uint8_t* d, size_t n, const DecodeOptions& options, int* orientation) {
   TurboJpeg tj;
   if (!tj.h) bad_input("could not start the JPEG decoder");
@@ -416,6 +419,8 @@ Image decode_tiff(const uint8_t* d, size_t n, const DecodeOptions& options, int*
   *orientation = orient >= 1 && orient <= 8 ? orient : 1;
   return img;
 }
+
+}  // namespace
 
 Image decode_memory(const uint8_t* data, size_t size, const DecodeOptions& options) {
   int orientation = 1;

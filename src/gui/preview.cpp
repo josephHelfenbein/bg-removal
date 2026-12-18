@@ -81,10 +81,10 @@ std::pair<int, int> source_rows(const Taps& rows, int sy0, int sy1) {
   return {rows.first[sy0], rows.first[sy1 - 1] + int(rows.weights[sy1 - 1].size())};
 }
 
-// Rows [sy0, sy1) of the small copy, `small` in size, of a premultiplied
-// image of `full` size, from `band`, which holds the full image's rows from
-// band_y on (at least those source_rows names). The same rows come out the
-// same whichever band they're made from, so a patch matches the whole.
+// Rows [sy0, sy1) of the small copy, made from `band`, the full image's rows
+// from band_y on. Our own box filter rather than QImage::scaled, because the
+// result has to be identical whether it's made from the whole image or from
+// a band, or patches after an edit would leave seams.
 QImage small_rows(const QImage& band, int band_y, QSize full, QSize small, int sy0, int sy1) {
   const Taps rows = taps(full.height(), small.height()), cols = taps(full.width(), small.width());
   QImage out(small.width(), sy1 - sy0, QImage::Format_ARGB32_Premultiplied);

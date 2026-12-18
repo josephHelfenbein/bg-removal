@@ -1,19 +1,17 @@
-# The model BG Remove is pinned to. Plain `key = value` lines, # for comments.
-# Every Python load uses revision = hf_revision. That was the head of main on
-# 2026-11-16. The weights at this revision are stored as FP16 (444 MB); they
-# are upcast to FP32. tools/export_onnx.py checks the downloaded
-# model.safetensors against hf_weights_sha256.
+# The exact model BG Remove uses. Pinning a revision means a later update to
+# the Hugging Face repo can't change the app's results; the hashes catch a
+# corrupted or tampered download. Plain `key = value` lines.
+#
+# BiRefNet general-use (Swin-L backbone), 1024x1024. hf_revision was the
+# latest commit on 2026-11-16. Its weights are stored in FP16 and upcast to
+# FP32 when loaded.
 
 hf_repo = ZhengPeng7/BiRefNet
 hf_revision = e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4
 hf_weights_sha256 = 9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154
-input_size = 1024
 
-# The ONNX export of that revision, which CMake makes with
-# tools/export_onnx.py: FP32, fixed 1x3x1024x1024 input, logits out (apply the
-# sigmoid yourself), native ONNX DeformConv at opset 19. onnx_sha256 is the
-# reference export's, made on macOS; CMake warns if a build's export differs.
+# What tools/export_onnx.py makes of it. The export is reproducible on macOS,
+# where this hash comes from; CMake warns, but carries on, if a build's export
+# differs, since another platform's PyTorch may not give identical bytes.
 onnx_file = birefnet_general_1024.onnx
-onnx_route = native
-onnx_opset = 19
 onnx_sha256 = 9b25c7b16d8be78f86c19a033855fcad0499af3c847cdcd30060c33e2f19682d

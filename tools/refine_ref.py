@@ -1,9 +1,8 @@
-"""Reference refine (spec section 5), which make_golden.py writes the C++
-tests' expected output with.
-
-Fast guided filter on the full-res image (with the fallback to the plain
-upsampled alpha and the soft pass for hair if params ask for them), source
-alpha, foreground colors in the edge band, then compose.
+"""The edge refinement in plain NumPy, written first and kept as the
+reference the C++ is tested against (make_golden.py runs it). It's slow but
+short enough to check by reading, and each step mirrors a C++ function:
+the guided filter with its fallback and the second pass for hair, blur
+fusion for the edge colors, and composing the cutout.
 """
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from typing import Optional
 
 import numpy as np
 
-import common
+import reference
 
 STRIP_ROWS = 256
 
@@ -153,15 +152,12 @@ def fast_guided_filter(I: np.ndarray, a0: np.ndarray, r: int, eps: float, s: int
                        fallback: Optional[tuple[float, float]] = None,
                        contrast: Optional[tuple[float, float]] = None,
                        band: Optional[np.ndarray] = None) -> np.ndarray:
-    """He & Sun 2015, Algorithm 2, with a color guide.
+    """The fast guided filter (He & Sun 2015, Algorithm 2) with a color guide.
 
-    I is the full-res guide (H x W x 3, float32 in [0, 1]), a0 the model's
-    alpha and r the radius at the subsampled scale. The output can blend
-    toward the plain upsampled a0, alpha = w * filtered + (1 - w) * plain, with
-    w the product of the gates given: fallback = (low, high) maps the fit's
-    R^2 to [0, 1]; contrast = (low, high) does the same for the guide's
-    contrast, tr(Sigma); band is a weight on a0's grid (band_weight),
-    upsampled like a0. The main pass uses fallback, the soft pass the other two.
+    I is the full-size image (H x W x 3, float32 in [0, 1]), a0 the model's
+    alpha and r the radius at the downscaled size. fallback, contrast and band
+    blend the result back toward the model's alpha where the filter can't be
+    trusted; see Fallback in src/refine/fast_guided_filter.hpp.
     """
     h, w = I.shape[:2]
     I_sub = box_downsample(I, s)
@@ -187,7 +183,7 @@ def fast_guided_filter(I: np.ndarray, a0: np.ndarray, r: int, eps: float, s: int
         q = (bilinear_sample(mean_a, ys, xs) * I[y0:y1]).sum(axis=-1) + bilinear_sample(mean_b, ys, xs)
         q = np.clip(q, 0, 1)
         if gated:
-            # Each gate multiplies in; C++ starts from w = 1, and 1 * x == x.
+            # The weights multiply together, in the same order as the C++.
             wgt = None
             if fallback is not None:
                 wgt = np.clip((bilinear_sample(coeffs[2], ys, xs) - low) / span, 0, 1)
@@ -290,13 +286,13 @@ def foreground(image, alpha, band, sizes=(90, 6), strip_rows: int = STRIP_ROWS):
     return F
 
 
-def guide_image(src: common.Source) -> np.ndarray:
+def guide_image(src: reference.Source) -> np.ndarray:
     """The source as float32 RGB in [0, 1]; gray is copied into all three channels."""
     I = src.pixels.astype(np.float32) / np.float32(src.maxval)
     return np.repeat(I, 3, axis=2) if I.shape[2] == 1 else I
 
 
-def refine_alpha(src: common.Source, a0: np.ndarray, params: dict, plain_alpha: bool = False,
+def refine_alpha(src: reference.Source, a0: np.ndarray, params: dict, plain_alpha: bool = False,
                  I: Optional[np.ndarray] = None) -> np.ndarray:
     """The refined alpha, or with plain_alpha (--refine colors and none) the
     plain upsampled one, then source alpha."""
@@ -313,7 +309,7 @@ def quantize_alpha(alpha: np.ndarray, maxval: int) -> np.ndarray:
     return np.floor(alpha.astype(np.float64) * maxval + 0.5).astype(dtype)
 
 
-def refine(src: common.Source, a0: np.ndarray, params: dict, no_refine: bool = False,
+def refine(src: reference.Source, a0: np.ndarray, params: dict, no_refine: bool = False,
            out_bits: Optional[int] = None, plain_alpha: bool = False):
     """Returns (alpha, F, alpha_q) for one image. no_refine is --refine none;
     plain_alpha alone is --refine colors (plain alpha, estimated colors)."""
@@ -332,11 +328,11 @@ def convert_depth(px: np.ndarray, out_bits: int) -> np.ndarray:
     if out_bits == 16 and px.dtype == np.uint8:
         return px.astype(np.uint16) * 257
     if out_bits == 8 and px.dtype == np.uint16:
-        return common.to_8bit(px)
+        return reference.to_8bit(px)
     return px
 
 
-def compose(src: common.Source, F: np.ndarray, aq: np.ndarray, out_bits: Optional[int] = None) -> np.ndarray:
+def compose(src: reference.Source, F: np.ndarray, aq: np.ndarray, out_bits: Optional[int] = None) -> np.ndarray:
     """Opaque pixels copy the source exactly, transparent ones are 0, the rest
     get F. Alpha is straight. Gray sources stay gray."""
     out_bits = out_bits or src.bits

@@ -1,8 +1,7 @@
-"""Code shared by the Python tools: decoding, the model contract, the A0 cache
-and PNG writing."""
+"""The Python reference's image handling, which the C++ is tested against:
+decoding, the model's input, and PNG writing. It only matters for the tests."""
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
@@ -16,29 +15,15 @@ from typing import Optional
 import numpy as np
 from PIL import Image, ImageCms, ImageOps
 
-TOOLS_DIR = Path(__file__).resolve().parent
-REPO_DIR = TOOLS_DIR.parent
-MODEL_LOCK = TOOLS_DIR / "MODEL.lock"
+from pinned_model import MODEL_SIZE, file_sha256, read_lock
+
+REPO_DIR = Path(__file__).resolve().parent.parent
 PARAMS_JSON = REPO_DIR / "params" / "params.json"
 WORK_DIR = Path(os.environ.get("BGREMOVE_WORK", REPO_DIR / "work"))
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
-MODEL_SIZE = 1024
 EXIF_ORIENTATION = 0x0112
-
-# Has to be set before torch is imported.
-os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
-
-
-def read_lock(path: Path = MODEL_LOCK) -> dict[str, str]:
-    out = {}
-    for line in path.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            key, _, value = line.partition("=")
-            out[key.strip()] = value.strip()
-    return out
 
 
 def load_params(path: Optional[Path] = None) -> dict:
@@ -183,14 +168,6 @@ def decode(path: str | os.PathLike) -> Source:
     return Source(pixels, alpha, bits, icc, exif, path)
 
 
-def file_sha256(path: str | os.PathLike) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def to_8bit(a: np.ndarray) -> np.ndarray:
     """round(v / 257) for 16-bit input; 8-bit passes through."""
     if a.dtype == np.uint8:
@@ -241,26 +218,6 @@ def model_input(src: Source):
     return t(model_image(src)).unsqueeze(0)
 
 
-def load_model(device: str = "cpu"):
-    """BiRefNet at the pinned revision, in FP32 and eval mode."""
-    import torch
-    from transformers import AutoModelForImageSegmentation
-
-    lock = read_lock()
-    model = AutoModelForImageSegmentation.from_pretrained(
-        lock["hf_repo"], trust_remote_code=True, revision=lock["hf_revision"])
-    return model.to(torch.float32).eval().to(device)
-
-
-def run_model(model, x, device: str = "cpu") -> np.ndarray:
-    """Sigmoid of the last decoder output, as a 1024x1024 float32 array."""
-    import torch
-
-    with torch.inference_mode():
-        out = model(x.to(device))[-1].sigmoid()
-    return out[0, 0].float().cpu().numpy()
-
-
 def a0_cache_path(image_path: str | os.PathLike) -> Path:
     root = Path(os.environ.get("BGREMOVE_A0_CACHE", WORK_DIR / "a0_cache"))
     return root / read_lock()["hf_revision"][:12] / f"{file_sha256(image_path)}.npy"
@@ -305,14 +262,3 @@ def write_png(path: str | os.PathLike, arr: np.ndarray, icc: Optional[bytes] = N
     chunks.append(_png_chunk(b"IEND", b""))
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + b"".join(chunks))
-
-
-def exif_with_orientation_1(exif: Optional[bytes]) -> Optional[bytes]:
-    """The EXIF block with orientation reset to 1, since the pixels are already rotated."""
-    if not exif:
-        return None
-    ex = Image.Exif()
-    ex.load(exif)
-    if EXIF_ORIENTATION in ex:
-        ex[EXIF_ORIENTATION] = 1
-    return ex.tobytes()

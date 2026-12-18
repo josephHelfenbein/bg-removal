@@ -15,14 +15,13 @@
 
 namespace bgremove::gui {
 
-// One finished image. Its previews go to the window separately (finished()),
-// so the view, which patches the cutout's as it's edited, has the only copy.
+// One finished image. Its previews are sent separately (see finished()).
 struct Result {
   int job = 0;
   QString path;  // the input
   Matte matte;   // what the model saw
   double seconds = 0;
-  Device device = Device::Cpu;  // the provider that ran the model
+  Device device = Device::Cpu;  // where the model ran
 };
 
 // A brush stroke in the window's list. The id stays the same while the stroke
@@ -32,16 +31,16 @@ struct EditStroke {
   Stroke stroke;
 };
 
-// Does the slow work on a thread of its own: loads the model, then for each
-// image decodes it, runs the model, refines and builds the preview; renders
-// brush edits; and saves cutouts. Calls arrive as queued slot calls from the
-// window and run one at a time; results go back as signals.
+// Does the slow work on its own thread: loading the model, cutting out
+// images, rendering edits and saving. The window calls its slots through
+// queued connections, so they run one at a time, and gets results back as
+// signals.
 //
-// A new job cancels the one before it: the window calls begin() on its own
-// thread, which raises the cancel flag at once, then queues process(). Edits
-// work the same way with begin_edit() and edit(), except that a newer edit
-// doesn't stop one being rendered, only skips ones still queued: each is
-// quick, and showing them as they come is what makes painting feel live.
+// To cancel, the window calls begin() directly from its own thread, which
+// raises the cancel flag immediately; a queued call would wait behind the job
+// it's meant to stop. Edits work the same way, except that a new edit doesn't
+// interrupt one being rendered, it only skips older ones still waiting. Each
+// render is quick, and letting them finish is what makes painting feel live.
 class Worker : public QObject {
   Q_OBJECT
 

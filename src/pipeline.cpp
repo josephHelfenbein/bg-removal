@@ -49,7 +49,7 @@ bool process_file(const Options& options, const Params& params) {
   std::vector<float> input = model_input(src, threads);
   std::vector<float> alpha;
   {
-    // Scoped so ONNX Runtime's memory is gone before refinement starts.
+    // The session holds several GB; free it before refinement needs its own.
     SessionConfig config;
     config.device = options.device;
     config.threads = threads;

@@ -48,8 +48,7 @@ Matte Remover::analyze(const std::string& path, const std::function<void(Stage)>
 
 namespace {
 
-// The cutout's layout, allocated, and a renderer for it, after checking the
-// options.
+// Checks the options and sets up `out` and a renderer for it.
 std::unique_ptr<Renderer> start_cutout(const Matte& matte, const Params& params, const CutoutOptions& options,
                                        const std::atomic<bool>* cancel, Image* out) {
   if (options.bits != 0 && options.bits != 8 && options.bits != 16) {
@@ -103,7 +102,7 @@ Rows EditableCutout::update(Edits edits, const std::atomic<bool>* cancel) {
                                         std::to_string(edits.height()) + ", the cutout " +
                                         std::to_string(image_.width) + "x" + std::to_string(image_.height));
   }
-  // The rows whose alpha the new edits change, and the strips that read them.
+  // Only re-render the strips whose output depends on rows the edits changed.
   int y0 = image_.height, y1 = 0;
   for (int y = 0; y < image_.height; ++y) {
     if (edits.same_row(edits_, y)) continue;
@@ -111,6 +110,7 @@ Rows EditableCutout::update(Edits edits, const std::atomic<bool>* cancel) {
     y1 = y + 1;
   }
   auto [first, last] = renderer_->strips_reading(y0, y1);
+  // Plus whatever a cancelled update left half-done.
   if (unfinished_.first < unfinished_.second) {
     first = first < last ? std::min(first, unfinished_.first) : unfinished_.first;
     last = std::max(last, unfinished_.second);

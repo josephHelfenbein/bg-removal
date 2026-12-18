@@ -1,30 +1,25 @@
 #!/bin/sh
-# Builds BG Remove, the desktop app, as a Linux tarball: bin/bg-remove with the
-# CUDA and TensorRT providers, its .desktop file, the model in
-# share/bgremove/models and the ONNX Runtime libraries it needs, installed with
-# cmake --install into BG-Remove-VERSION-linux-x86_64/ and packed with tar. Qt,
-# the image libraries, CUDA, cuDNN and TensorRT aren't included; the README
-# says what to install.
+# Packages BG Remove as a Linux tarball with CUDA support, the model and
+# ONNX Runtime included. Qt, the image libraries, CUDA and cuDNN come from the
+# system. Not needed to build and run the app from source.
 #
-#   tools/package_linux.sh ONNXRUNTIME_ROOT TENSORRT_ROOT [OUT_DIR]
+#   tools/package_linux.sh ONNXRUNTIME_ROOT [OUT_DIR]
 #
-# OUT_DIR defaults to work/release; the build tree is build-app/. The model is
-# the one CMake exports from Hugging Face when it configures that tree, which
-# needs the Python venv (see the README), or BGREMOVE_MODEL, an export you
-# already have, such as build/models/birefnet_general_1024.onnx. The script
-# runs the app once on BGREMOVE_CHECK_IMAGE (by default the first picture in
-# /usr/share/backgrounds, wallpapers or pixmaps) and checks that it loaded ONNX
-# Runtime from the tarball.
+# ONNXRUNTIME_ROOT is Microsoft's unpacked GPU release of ONNX Runtime.
+# OUT_DIR defaults to work/release. It builds in build-app/, which exports the
+# model the first time; set BGREMOVE_MODEL to reuse an export you already have
+# (e.g. build/models/birefnet_general_1024.onnx). Before packing, it runs the
+# finished app once on a desktop wallpaper (or BGREMOVE_CHECK_IMAGE) and fails
+# if it used ONNX Runtime from anywhere but the tarball.
 set -eu
 
-if [ $# -lt 2 ]; then
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+if [ $# -lt 1 ]; then
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 ort=$1
-trt=$2
 repo=$(cd "$(dirname "$0")/.." && pwd)
-out=${3:-$repo/work/release}
+out=${2:-$repo/work/release}
 build=$repo/build-app
 fail() {
   echo "package_linux.sh: $*" >&2
@@ -34,8 +29,7 @@ fail() {
 # Configuring exports the model from Hugging Face the first time, unless
 # BGREMOVE_MODEL names one.
 cmake -G Ninja -S "$repo" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBGREMOVE_BUILD_TESTS=OFF -DBGREMOVE_GUI=ON \
-  -DONNXRUNTIME_ROOT="$ort" -DBGREMOVE_ENABLE_CUDA=ON -DBGREMOVE_ENABLE_TENSORRT=ON -DTENSORRT_ROOT="$trt" \
-  -DBGREMOVE_MODEL="${BGREMOVE_MODEL:-}"
+  -DONNXRUNTIME_ROOT="$ort" -DBGREMOVE_ENABLE_CUDA=ON -DBGREMOVE_MODEL="${BGREMOVE_MODEL:-}"
 ninja -C "$build" bgremove_app
 
 version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
@@ -65,9 +59,9 @@ sed -n 's/^ *[0-9]*:[[:space:]]*calling init: //p' "$stage/check.log" | while IF
 done | sort -u > "$stage/loaded"
 real() { (cd "$1" && pwd -P); }
 grep -q "^$(real "$root/lib")/libonnxruntime" "$stage/loaded" || fail "the app didn't load the tarball's ONNX Runtime"
-# Nothing may come from the build: the ONNX Runtime or TensorRT folders it was
-# built against, or the build tree.
-leaked=$(grep -e "^$(real "$ort")/" -e "^$(real "$trt")/" -e "^$(real "$build")/" "$stage/loaded" || true)
+# Nothing may come from the build: the ONNX Runtime folder it was built
+# against, or the build tree.
+leaked=$(grep -e "^$(real "$ort")/" -e "^$(real "$build")/" "$stage/loaded" || true)
 [ -z "$leaked" ] || { echo "$leaked" >&2; fail "the app loaded libraries from the build's folders"; }
 echo "it loaded $(wc -l < "$stage/loaded") libraries, none from the build"
 

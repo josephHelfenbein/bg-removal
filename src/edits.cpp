@@ -15,8 +15,8 @@ constexpr float kOne = 65535.0f;
 
 uint16_t to_u16(float v) { return uint16_t(std::lround(std::clamp(v, 0.0f, 1.0f) * kOne)); }
 
-// v as a pixel coordinate in [lo, hi], clamped before it's converted so a
-// point far outside the image can't overflow.
+// Clamps before converting to int, so a point far outside the image (the
+// mouse dragged off the window) can't overflow.
 int pixel(double v, int lo, int hi) { return int(std::clamp(v, double(lo), double(hi))); }
 
 double distance2(Point a, Point b) { return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y); }
@@ -29,9 +29,9 @@ double distance2(Point p, Point a, Point b) {
   return distance2(p, {a.x + t * dx, a.y + t * dy});
 }
 
-// The stroke's path with points closer than a quarter of the radius to the
-// last one kept left out (but always the last), so a slow drag that reports
-// a point every pixel doesn't cost a segment each.
+// Drops points closer than a quarter of the radius to the previous one. A
+// slow drag reports a point every pixel, and each point costs a segment to
+// draw, but points that close don't change the stroke's shape.
 std::vector<Point> thinned(const Stroke& stroke) {
   std::vector<Point> path;
   const double spacing2 = stroke.radius * stroke.radius / 16;
@@ -77,8 +77,8 @@ PixelRect Edits::paint(const Stroke& stroke) {
     fill_.assign(cover_.size(), 0);
   }
 
-  // Full strength out to hardness * radius, then a smoothstep down to 0 at the
-  // radius, over at least a pixel so a hard brush's edge is antialiased.
+  // Full strength out to hardness * radius, then a smooth falloff to 0. The
+  // falloff is at least a pixel wide so even a hard brush has a smooth edge.
   const double fade = std::max(r * (1 - stroke.hardness), 1.0);
   const float target = stroke.brush == Brush::Restore ? 1.0f : 0.0f;
   const int w = rect.x1 - rect.x0;
@@ -86,8 +86,8 @@ PixelRect Edits::paint(const Stroke& stroke) {
   parallel_for(rect.y0, rect.y1, 0, [&](int lo, int hi) {
     std::vector<float> coverage(static_cast<size_t>(w));
     for (int y = lo; y < hi; ++y) {
-      // The stroke's coverage of the row: the most any segment gives a pixel,
-      // which is what the distance to the whole path gives.
+      // Take the max over segments rather than adding them up, so a stroke
+      // doesn't get darker where its own segments overlap.
       std::fill(coverage.begin(), coverage.end(), 0.0f);
       const double cy = y + 0.5;
       for (size_t i = 0; i < segments; ++i) {
@@ -102,7 +102,7 @@ PixelRect Edits::paint(const Stroke& stroke) {
           c = std::max(c, float(t * t * (3 - 2 * t)));
         }
       }
-      // alpha' = alpha * (1 - c) + target * c over the edits so far.
+      // Lay this stroke over the earlier ones: alpha * (1 - c) + target * c.
       const size_t row = size_t(y) * width_;
       for (int x = rect.x0; x < rect.x1; ++x) {
         const float c = coverage[size_t(x - rect.x0)];

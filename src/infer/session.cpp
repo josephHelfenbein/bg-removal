@@ -3,9 +3,7 @@
 #include <onnxruntime_cxx_api.h>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <stdexcept>
@@ -13,7 +11,6 @@
 
 #include "bgremove/error.hpp"
 #include "embedded.hpp"
-#include "infer/gpu.hpp"
 #include "infer/preprocess.hpp"
 #include "io/sha256.hpp"
 
@@ -24,84 +21,39 @@ namespace {
 
 [[noreturn]] void model_error(const std::string& message) { throw Error(ErrorKind::Model, message); }
 
-std::string env(const char* name) {
-  const char* v = std::getenv(name);
-  return v ? v : "";
-}
-
-// ORT's provider names, shortened for the log line.
+// ONNX Runtime's provider names, shortened for the log line.
 std::string short_ep_name(const std::string& ep) {
-  static const std::map<std::string, std::string> names = {{"TensorrtExecutionProvider", "TensorRT"},
-                                                           {"CUDAExecutionProvider", "CUDA"},
+  static const std::map<std::string, std::string> names = {{"CUDAExecutionProvider", "CUDA"},
                                                            {"CPUExecutionProvider", "CPU"}};
   const auto it = names.find(ep);
   return it == names.end() ? ep : it->second;
 }
 
-// "TensorRT 2 subgraphs (1712 nodes), CPU 3 nodes", in the order ORT reports them.
+// "CUDA 2712 nodes, CPU 26 nodes", in the order ORT reports them.
 std::string placement(const Ort::Session& session) {
-  struct Count {
-    size_t subgraphs = 0, nodes = 0;
-  };
-  std::vector<std::pair<std::string, Count>> counts;
+  std::vector<std::pair<std::string, size_t>> counts;
   for (const auto& subgraph : session.GetEpGraphAssignmentInfo()) {
     const std::string ep = short_ep_name(subgraph.GetEpName());
     auto it = std::find_if(counts.begin(), counts.end(), [&](const auto& c) { return c.first == ep; });
-    if (it == counts.end()) it = counts.insert(counts.end(), {ep, Count()});
-    it->second.subgraphs += 1;
-    it->second.nodes += subgraph.GetNodes().size();
+    if (it == counts.end()) it = counts.insert(counts.end(), {ep, 0});
+    it->second += subgraph.GetNodes().size();
   }
   std::string out;
-  for (const auto& [ep, c] : counts) {
+  for (const auto& [ep, nodes] : counts) {
     if (!out.empty()) out += ", ";
-    // Kernel-based providers report one "subgraph" per node, so only the
-    // compiling ones (TensorRT) get a subgraph count.
-    if (ep == "TensorRT") {
-      out += ep + " " + std::to_string(c.subgraphs) + (c.subgraphs == 1 ? " subgraph (" : " subgraphs (") +
-             std::to_string(c.nodes) + " nodes)";
-    } else {
-      out += ep + " " + std::to_string(c.nodes) + " nodes";
-    }
+    out += ep + " " + std::to_string(nodes) + " nodes";
   }
   return out;
 }
 
-// File names in the engine cache change with everything that makes an old
-// engine wrong: the model, the TensorRT version and the GPU.
-std::string engine_cache_prefix(const std::string& model_sha256, const std::string& trt, const std::string& gpu) {
-  std::string name = "birefnet_" + model_sha256.substr(0, 16) + "_trt" + trt + "_" + gpu;
-  for (char& ch : name) {
-    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '.' && ch != '-') ch = '_';
-  }
-  return name;
-}
-
-}  // namespace
-
-const char* device_name(Device device) {
-  switch (device) {
-    case Device::Auto: return "auto";
-    case Device::Cpu: return "cpu";
-    case Device::Cuda: return "cuda";
-    case Device::TensorRT: return "tensorrt";
-  }
-  return "?";
-}
-
-std::string cache_dir() {
-#if defined(__APPLE__)
-  return (fs::path(env("HOME")) / "Library" / "Caches" / "bgremove").string();
-#else
-  const std::string xdg = env("XDG_CACHE_HOME");
-  const fs::path base = xdg.empty() ? fs::path(env("HOME")) / ".cache" : fs::path(xdg);
-  return (base / "bgremove").string();
-#endif
-}
-
-ModelFile resolve_model(const std::string& spec) {
+// "general" is the model the build exported; anything else is a path to an
+// .onnx file, used as is. The build's model is checked against the hash it
+// had when it was exported, because a truncated or swapped 929 MB file
+// otherwise fails in confusing ways deep inside ONNX Runtime.
+std::string resolve_model(const std::string& spec) {
   if (spec != "general") {
     if (!fs::is_regular_file(spec)) model_error("no model file at " + spec);
-    return {spec, ""};
+    return spec;
   }
   const std::string want = embedded::kModelSha256;
   const std::string path = embedded::kBuildModel;
@@ -119,7 +71,18 @@ ModelFile resolve_model(const std::string& spec) {
                 ", the hash it had when the build exported it. Refusing to use it; delete it and configure the "
                 "build again to export it again.");
   }
-  return {path, digest};
+  return path;
+}
+
+}  // namespace
+
+const char* device_name(Device device) {
+  switch (device) {
+    case Device::Auto: return "auto";
+    case Device::Cpu: return "cpu";
+    case Device::Cuda: return "cuda";
+  }
+  return "?";
 }
 
 struct Session::Impl {
@@ -128,17 +91,14 @@ struct Session::Impl {
   Device device = Device::Cpu;
   std::string input_name, output_name;
 
-  // Builds a session on one provider. Throws Error(Model) if the provider
-  // isn't there or can't take the model.
-  void open(const ModelFile& file, Device dev, int threads);
+  // Loads the model on one device. Throws Error(Model) if the device
+  // isn't available or can't run the model.
+  void open(const std::string& path, Device dev, int threads);
 };
 
-void Session::Impl::open(const ModelFile& file, Device dev, int threads) {
+void Session::Impl::open(const std::string& path, Device dev, int threads) {
 #if !defined(BGREMOVE_HAVE_CUDA)
   if (dev == Device::Cuda) model_error("this build doesn't have the CUDA provider");
-#endif
-#if !defined(BGREMOVE_HAVE_TENSORRT)
-  if (dev == Device::TensorRT) model_error("this build doesn't have the TensorRT provider");
 #endif
 
   try {
@@ -148,54 +108,28 @@ void Session::Impl::open(const ModelFile& file, Device dev, int threads) {
     options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     options.AddConfigEntry("session.use_deterministic_compute", "1");
     options.AddConfigEntry("session.record_ep_graph_assignment_info", "1");
-    // With the memory pattern on, each run's planned block lands on top of
-    // what the last one left in the arena, so a session that runs image after
-    // image, as the app's does, grew from 4.3 to 8.4 GB on CUDA and from 5.4 to
-    // 7.8 GB on the CPU, for no gain in speed.
+    // The memory pattern optimization made memory grow with every image the
+    // app opened (on CUDA, from 4.3 to 8.4 GB), and didn't make it faster.
     options.DisableMemPattern();
 
-    if (dev == Device::TensorRT) {
-      const std::string trt = load_tensorrt();
-      if (trt.empty()) model_error("TensorRT 10 (libnvinfer.so.10, libnvinfer_plugin.so.10) couldn't be loaded");
-      const std::string gpu = gpu_description();
-      if (gpu.empty()) model_error("NVML couldn't describe GPU 0");
-      const std::string sha = file.sha256.empty() ? sha256_file(file.path) : file.sha256;
-      const fs::path cache = fs::path(cache_dir()) / "tensorrt";
-      fs::create_directories(cache);
-      Ort::TensorRTProviderOptions trt_options;
-      trt_options.Update({{"device_id", "0"},
-                          {"trt_engine_cache_enable", "1"},
-                          {"trt_engine_cache_path", cache.string()},
-                          {"trt_engine_cache_prefix", engine_cache_prefix(sha, trt, gpu)},
-                          {"trt_timing_cache_enable", "1"},
-                          {"trt_timing_cache_path", cache.string()}});
-      options.AppendExecutionProvider_TensorRT_V2(*trt_options);
-    }
-    if (dev == Device::TensorRT || dev == Device::Cuda) {
-      // TensorRT's leftovers go to CUDA. No TF32, and cuDNN's default
-      // convolution algorithm instead of a search: the same kernels every run,
-      // and just as fast. Update() resets any key it isn't given.
+    if (dev == Device::Cuda) {
+      // TF32 off, so the GPU's results stay close to the CPU's. cuDNN's
+      // default convolution algorithm rather than a per-run search, so the
+      // same image always gives the same output; it was just as fast.
       Ort::CUDAProviderOptions cuda_options;
       cuda_options.Update({{"device_id", "0"}, {"use_tf32", "0"}, {"cudnn_conv_algo_search", "DEFAULT"}});
       options.AppendExecutionProvider_CUDA_V2(*cuda_options);
     }
-    session = Ort::Session(env, file.path.c_str(), options);
+    session = Ort::Session(env, path.c_str(), options);
   } catch (const Ort::Exception& e) {
-    model_error("ONNX Runtime couldn't load " + file.path + ": " + e.what());
-  } catch (const std::exception& e) {  // hashing or the cache directory
-    model_error(e.what());
+    model_error("ONNX Runtime couldn't load " + path + ": " + e.what());
   }
   device = dev;
 }
 
 Session::Session(const std::string& model, const SessionConfig& config) : impl_(std::make_unique<Impl>()) {
-  // Without this TensorRT may build TF32 kernels for FP32 layers, and the
-  // engine cache name wouldn't show it. The CUDA provider has its own switch.
-  setenv("NVIDIA_TF32_OVERRIDE", "0", 1);
-
-  // A missing or wrong model file is the same on every provider, so it
-  // fails here.
-  const ModelFile file = resolve_model(model);
+  // A bad model file would fail on every device, so check it first.
+  const std::string file = resolve_model(model);
   std::string skipped;
   if (config.device != Device::Auto) {
     try {
@@ -204,21 +138,13 @@ Session::Session(const std::string& model, const SessionConfig& config) : impl_(
       throw Error(ErrorKind::Model, std::string(device_name(config.device)) + ": " + e.what());
     }
   } else {
-    std::vector<Device> order;
-#if defined(BGREMOVE_HAVE_TENSORRT)
-    order.push_back(Device::TensorRT);
-#endif
 #if defined(BGREMOVE_HAVE_CUDA)
-    order.push_back(Device::Cuda);
-#endif
-    for (Device dev : order) {
-      try {
-        impl_->open(file, dev, config.threads);
-        break;
-      } catch (const Error& e) {
-        skipped += std::string(skipped.empty() ? "" : "; ") + device_name(dev) + ": " + e.what();
-      }
+    try {
+      impl_->open(file, Device::Cuda, config.threads);
+    } catch (const Error& e) {
+      skipped = std::string("cuda: ") + e.what();
     }
+#endif
     if (!impl_->session) impl_->open(file, Device::Cpu, config.threads);
   }
 
@@ -232,21 +158,21 @@ Session::Session(const std::string& model, const SessionConfig& config) : impl_(
     }
     Ort::AllocatorWithDefaultOptions alloc;
     if (s.GetInputCount() != 1 || s.GetOutputCount() < 1) {
-      model_error(file.path + ": expected one input and at least one output");
+      model_error(file + ": expected one input and at least one output");
     }
     impl_->input_name = s.GetInputNameAllocated(0, alloc).get();
     impl_->output_name = s.GetOutputNameAllocated(0, alloc).get();
     const auto in_shape = s.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
     if (in_shape != std::vector<int64_t>{1, 3, kModelSize, kModelSize}) {
-      model_error(file.path + ": expected a 1x3x1024x1024 input");
+      model_error(file + ": expected a 1x3x1024x1024 input");
     }
     const auto in_type = s.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType();
     const auto out_type = s.GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType();
     if (in_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || out_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-      model_error(file.path + ": expected float32 input and output");
+      model_error(file + ": expected float32 input and output");
     }
   } catch (const Ort::Exception& e) {
-    model_error(std::string("ONNX Runtime couldn't inspect ") + file.path + ": " + e.what());
+    model_error(std::string("ONNX Runtime couldn't inspect ") + file + ": " + e.what());
   }
 }
 
@@ -256,8 +182,9 @@ Device Session::device() const { return impl_->device; }
 
 namespace {
 
-// While it's alive, watches `cancel` from a thread of its own and sets ONNX
-// Runtime's terminate flag when it goes up; Run then fails at its next node.
+// ONNX Runtime can't watch our cancel flag itself, so a small thread does,
+// and tells it to stop. A run takes seconds, so this is what lets the app
+// drop an image the moment the user opens another.
 class CancelWatch {
  public:
   CancelWatch(const std::atomic<bool>* cancel, Ort::RunOptions& options) {

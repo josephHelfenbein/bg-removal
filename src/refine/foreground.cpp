@@ -103,13 +103,13 @@ void blur_fusion(const float* image, const float* alpha, int w, int h, int k1, i
   s.F1.resize(n);
   s.B1.resize(n);
 
-  // One pass, in float32 in the same order as the NumPy code:
+  // One pass of blur fusion:
   //   blurred_F = blur(F * a) / (blur(a) + 1e-5)
   //   blurred_B = blur(B * (1 - a)) / ((1 - blur(a)) + 1e-5)
   //   F = clip(blurred_F + a * (image - a * blurred_F - (1 - a) * blurred_B), 0, 1)
-  // The three blurs are one box sum over seven channels (a, F * a, B * (1 - a)),
-  // and F is worked out as each box comes out, so none of the blurred images
-  // is stored. blurred_B is kept when the next pass needs it as its B.
+  // The three blurs share one pass over the image, and F is computed as each
+  // box comes out, so none of the blurred images has to be stored. Same
+  // float32 operation order as the Python reference, so the results match.
   auto pass = [&](const float* f_in, const float* b_in, int k, float* f_out, float* b_out) {
     const double scale = 1.0 / (double(k) * k);
     box_sums<7>(

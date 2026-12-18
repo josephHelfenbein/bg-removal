@@ -7,12 +7,13 @@
 namespace bgremove {
 
 enum class OutputFormat { Png, Webp, Tiff };
-enum class Device { Auto, Cpu, Cuda, TensorRT };
+enum class Device { Auto, Cpu, Cuda };
 
-// What refinement does after the model:
-//   Full    guided-filter alpha and estimated edge colors
-//   Colors  plain upsampled alpha, with estimated edge colors
-//   None    plain upsampled alpha and the source's colors (--no-refine)
+// How much to do after the model. The app always uses Full; the others are
+// command-line options for comparing.
+//   Full    sharpen the alpha with the guided filter and fix edge colors
+//   Colors  keep the model's (upscaled) alpha but fix edge colors
+//   None    the model's alpha and the original colors
 enum class Refine { Full, Colors, None };
 
 struct Options {
@@ -32,9 +33,8 @@ struct Options {
 const char* extension(OutputFormat format);  // ".png", ".webp", ".tif"
 std::string default_output_path(const std::string& input, OutputFormat format = OutputFormat::Png);
 
-// Runs one image through decode, model, refinement and compose, and writes
-// the output. Returns false if the output already existed and was left alone.
-// Throws Error on failure.
+// The command-line tool's whole job: one file in, one file out. Returns false
+// if the output already existed and was left alone. Throws Error.
 bool process_file(const Options& options, const Params& params);
 
 }  // namespace bgremove

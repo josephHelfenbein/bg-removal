@@ -24,7 +24,8 @@ AlphaUpsampler::AlphaUpsampler(const float* alpha, int in_w, int in_h, int out_w
     : alpha_(alpha), in_w_(in_w), out_w_(out_w), xs_(taps(in_w, out_w)), ys_(taps(in_h, out_h)) {}
 
 void AlphaUpsampler::rows(int y0, int y1, float* out, float* scratch) const {
-  // Rows first, then columns, in float32, the same order as the NumPy version.
+  // Same order of operations as the Python reference, so the float results
+  // match exactly.
   for (int y = y0; y < y1; ++y) {
     const Tap ty = ys_[y];
     const float* a = alpha_ + size_t(ty.i0) * in_w_;

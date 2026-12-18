@@ -1,0 +1,5 @@
+# What the tests need on top of the build's requirements: OpenCV for the
+# Python reference (tools/make_golden.py), and pytest for its own tests.
+-r requirements.txt
+opencv-python==4.11.0.86
+pytest==9.2.0

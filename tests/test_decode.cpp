@@ -1,5 +1,5 @@
-// Compares the C++ decoders with the Python reference (tools/common.py
-// decode) on the fixtures from tools/make_golden.py.
+// The C++ decoders against the Python reference's (tools/reference.py), on
+// small test files that tools/make_golden.py writes.
 #include <gtest/gtest.h>
 
 #include <sstream>

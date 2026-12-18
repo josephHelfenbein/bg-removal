@@ -12,7 +12,8 @@ inline int resolve_threads(int threads) {
 }
 
 // Splits [begin, end) into one contiguous chunk per thread and calls
-// fn(lo, hi) on each. Runs inline when there's only one chunk.
+// fn(lo, hi) on each. Contiguous chunks keep each thread's rows together in
+// memory, which matters more here than balancing the load perfectly.
 template <class Fn>
 void parallel_for(int begin, int end, int threads, Fn&& fn) {
   const int n = end - begin;

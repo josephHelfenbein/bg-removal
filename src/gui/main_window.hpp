@@ -19,16 +19,13 @@ namespace bgremove::gui {
 
 class ImageView;
 
-// The app's one window. Opening an image (by dropping it on the window or
-// the Dock icon, File > Open, or the command line) starts a job on the
-// worker; a newer image cancels the one before it. The finished cutout is
-// shown, can be touched up with the Erase and Restore brushes, and saved as
-// PNG, WebP or TIFF.
+// The app's window. All slow work (the model, refining, rendering edits,
+// saving) happens on the worker thread, so the window never freezes. Opening
+// a new image cancels the one in progress rather than queueing behind it.
 //
-// The window keeps the list of strokes, and the undone ones for Redo; each
-// change sends the whole list to the worker, which renders the rows it
-// changes and sends them back for the view. Opening another image, or
-// closing, asks first if there are edits that haven't been saved.
+// The window owns the stroke list and its undo history. On every change it
+// sends the whole list to the worker, which is simpler than sending diffs
+// and lets the worker work out what actually changed.
 class MainWindow : public QMainWindow {
   Q_OBJECT
 
@@ -36,11 +33,11 @@ class MainWindow : public QMainWindow {
   explicit MainWindow(QWidget* parent = nullptr);
   ~MainWindow() override;
 
-  // Opens `path`; before the model has loaded, as soon as it has.
+  // Opens `path`, or if the model is still loading, as soon as it's ready.
   void open_file(const QString& path);
 
-  // Saves the cutout being shown to `path`, as the format its extension
-  // names. Save As asks for the path first; the tests call this directly.
+  // Saves to `path` in the format its extension names. Public so the tests
+  // and --check can save without the file dialog.
   void save_to(const QString& path);
 
   // The cutout being shown, or null.
@@ -51,8 +48,8 @@ class MainWindow : public QMainWindow {
   void undo();
   void redo();
 
-  // With dialogs off, problems are written to stderr instead of shown in
-  // modal dialogs, which nobody could close: for --check and the tests.
+  // For --check and the tests: report problems on stderr instead of in
+  // dialogs, which nobody would be there to close.
   void set_dialogs(bool on) { dialogs_ = on; }
 
  // What the window is doing, for the tests and anything else watching it.

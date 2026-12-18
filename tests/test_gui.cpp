@@ -1,13 +1,11 @@
-// Drives the app's window without a screen (QT_QPA_PLATFORM=offscreen): opens
-// images the way a drop does, waits for the cutout, saves it, and compares the
-// file with what the bgremove command writes; paints on it with the brushes
-// and compares the saved file with the library's cutout with the same
-// strokes; checks what it does with files it can't open or save, a model that
-// won't load, and an image opened before the model is ready; runs the app's
-// --check mode; and zooms, pans and paints in the image view. Needs the model,
-// through BGREMOVE_APP_MODEL. Dialogs are off, so problems go to stderr.
-// BGREMOVE_GUI_SNAPSHOT_DIR, if set, gets a picture of the window for each
-// image. Each test sets up what it needs, so any of them can run alone.
+// Drives the app's real window without a screen (QT_QPA_PLATFORM=offscreen).
+// The main check is that what the app saves is byte for byte what the
+// command-line tool writes, with and without brush edits, since the other
+// tests check the tool's output against the Python reference. Also covers
+// bad files, a broken model, zooming and panning, and --check.
+//
+// Needs the model, through BGREMOVE_APP_MODEL. Set BGREMOVE_GUI_SNAPSHOT_DIR
+// to get a screenshot of the window for each test image.
 #include <QApplication>
 #include <QDir>
 #include <QFile>

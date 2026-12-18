@@ -45,9 +45,8 @@ void box_downsample(const Image& src, int s, int sw, int sh, std::vector<float> 
   });
 }
 
-// Box means with clipped windows: the mean over the part of the (2r+1)^2
-// window inside the image, as in He's reference code. load and emit work as in
-// box_sums in foreground.cpp, and so does the threading.
+// Box means with windows clipped at the image border, as in He's reference
+// code. Organized like box_sums in foreground.cpp; see the note there.
 constexpr int kColumnBlock = 64;
 
 template <int C, class Load, class Emit>
@@ -170,9 +169,10 @@ void apply(const Image& src, const std::vector<float>* planes, int sw, int sh, i
   });
 }
 
-}  // namespace
-
+// Round half up rather than half to even, to match the Python reference.
 int round_half_up(double x) { return int(std::floor(x + 0.5)); }
+
+}  // namespace
 
 int subsample_factor(const Params& params, int long_side) {
   if (params.subsample_factor > 0) return params.subsample_factor;
@@ -229,12 +229,11 @@ void fast_guided_filter(const Image& src, const float* a0, int r, double eps, in
     });
   }
 
-  // Box means of I, p, the six products I_i * I_j, the three I_i * p and p^2,
-  // in float64, then per pixel a = (Sigma + eps I)^-1 cov(I, p) and
-  // b = mean_p - a . mean_I, with the symmetric 3x3 system solved by
-  // cofactors, and for the fallback the fit's R^2 and the guide's contrast.
-  // They're worked out as each pixel's means come out, so the fourteen mean
-  // planes are never stored.
+  // The guided filter's per-window linear fit, a = (Sigma + eps I)^-1 cov(I, p)
+  // and b = mean_p - a . mean_I, from 14 box means. In float64, because in
+  // float32 the variances lose all precision long before eps = 1e-5. Each
+  // pixel is solved as soon as its means are ready, so the 14 full planes of
+  // means are never stored.
   const int k = plane_count(fallback);
   std::vector<double> ab(n * k);  // a0, a1, a2, b (then R^2, tr(Sigma)) per pixel
   box_means<14>(

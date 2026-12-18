@@ -30,9 +30,9 @@ const char* const kUsage =
     "      --model general|PATH\n"
     "                          the model the build exported, or an .onnx file\n"
     "                          (default: general)\n"
-    "      --device auto|cpu|cuda|tensorrt\n"
-    "                          where the model runs; auto tries TensorRT, CUDA, then\n"
-    "                          the CPU (default: auto)\n"
+    "      --device auto|cpu|cuda\n"
+    "                          where the model runs; auto tries CUDA, then the CPU\n"
+    "                          (default: auto)\n"
     "      --params FILE       refinement settings to use instead of the built-in ones\n"
     "      --png-level N       zlib level 0-9 for PNG and TIFF, lossless preset for WebP\n"
     "                          (default: 2)\n"
@@ -72,7 +72,6 @@ std::optional<Device> device_named(const std::string& name) {
   if (name == "auto") return Device::Auto;
   if (name == "cpu") return Device::Cpu;
   if (name == "cuda") return Device::Cuda;
-  if (name == "tensorrt") return Device::TensorRT;
   return std::nullopt;
 }
 
@@ -131,7 +130,7 @@ Args parse_args(int argc, char** argv) {
     } else if (arg == "--device") {
       const std::string name = take_value();
       const std::optional<Device> device = device_named(name);
-      if (!device) bad_args("--device needs auto, cpu, cuda or tensorrt, got '" + name + "'");
+      if (!device) bad_args("--device needs auto, cpu or cuda, got '" + name + "'");
       o.device = *device;
     } else if (arg == "--params") {
       args.params_file = take_value();

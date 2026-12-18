@@ -6,9 +6,9 @@ namespace bgremove {
 
 void sigmoid_in_place(std::vector<float>& v);
 
-// Plain bilinear resize of the model's alpha to the full image size, one band
-// of rows at a time: pixel centers at +0.5, clamped at the edges, no
-// antialiasing. Matches refine_ref.bilinear_resize in the Python reference.
+// Scales the model's 1024x1024 alpha up to the image's size with plain
+// bilinear interpolation. Works a band of rows at a time so callers never
+// need the whole full-size alpha at once.
 class AlphaUpsampler {
  public:
   AlphaUpsampler(const float* alpha, int in_w, int in_h, int out_w, int out_h);

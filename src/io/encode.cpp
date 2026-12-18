@@ -85,13 +85,12 @@ void best_filter(const uint8_t* row, const uint8_t* prev, size_t n, int bpp, uin
   }
 }
 
-// PNG written here rather than with libspng's encoder, so that the image data
-// can be compressed on several threads. Rows are filtered with libpng's
-// heuristic and deflated in blocks of kBlockRows rows with zlib-ng. Each
-// block is a raw deflate stream primed with the 32 KB before it as its
-// dictionary and ended with a sync flush; with one zlib header, a final empty
-// block and the combined Adler-32 they make an ordinary zlib stream. The block
-// size doesn't depend on the thread count, so the bytes don't either.
+// Our own PNG writer, because libspng compresses on one thread, which made
+// saving a 50 MP image take as long as computing its edge colors. Blocks of
+// rows are compressed in parallel and stitched into one valid zlib stream,
+// the same trick pigz uses. Each block is primed with the data before it, so
+// splitting barely hurts compression. The block size is fixed, so the output
+// bytes don't depend on the number of threads.
 class PngWriter : public ImageWriter {
  public:
   static constexpr int kBlockRows = 16;
@@ -295,9 +294,8 @@ int tiff_error(TIFF*, void* user, const char* module, const char* fmt, va_list a
 
 int tiff_ignore(TIFF*, void*, const char*, const char*, va_list) { return 1; }
 
-// Strips are compressed here rather than by libtiff, so that a batch of them
-// can be done on several threads: horizontal predictor, then a zlib stream per
-// strip with zlib-ng, handed to libtiff as raw strip data.
+// TIFF strips are compressed here, on several threads, and handed to libtiff
+// already compressed. libtiff on its own compresses on one thread.
 class TiffWriter : public ImageWriter {
  public:
   static constexpr int kStripRows = 64;
@@ -362,7 +360,8 @@ class TiffWriter : public ImageWriter {
   }
 
  private:
-  // Each sample minus the same sample one pixel to the left, in place.
+  // TIFF's horizontal predictor: store differences between neighboring
+  // pixels, which compress much better than the raw values.
   template <class T>
   void predict(uint8_t* row) const {
     T* p = reinterpret_cast<T*>(row);

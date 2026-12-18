@@ -15,7 +15,7 @@ namespace bgremove {
 namespace {
 
 // Rows [y0, y1) of the source as float RGB in [0, 1], gray copied into all
-// three channels. This is the guide image the Python reference builds.
+// three channels, for blur fusion.
 template <class T>
 void guide_rows(const Image& src, int y0, int y1, float* out) {
   const int c = src.channels, s = src.samples();
@@ -28,9 +28,10 @@ void guide_rows(const Image& src, int y0, int y1, float* out) {
   }
 }
 
-// Where the model's alpha is soft (hair), blends a second, gated filter pass
-// with soft_radius_1024 and soft_eps into `alpha`: alpha = w * soft + (1 - w)
-// * alpha, w the upsampled softness weight. Skipped when nothing is soft.
+// The main filter pass uses a small window to keep crisp edges crisp, but a
+// small window can't pull individual strands of hair out of the model's
+// blur. So where the model's edge is soft, a second pass with a bigger window
+// is blended in.
 void soft_pass(const Image& src, const float* a0, const Params& params, int long_side, int s, int threads,
                float* alpha) {
   const std::vector<float> softness =
@@ -39,8 +40,8 @@ void soft_pass(const Image& src, const float* a0, const Params& params, int long
   const std::vector<float> band = band_weight(a0, params.band_radius, threads);
   Params soft_params = params;
   soft_params.radius_1024 = params.soft_radius_1024;
-  // Contrast and band, but no R^2 gate: in dark hair against black, mixing in
-  // the model's blob where the fit was merely good left more dark pixels.
+  // No fit (R^2) gate here: in dark hair against a black background it let
+  // the model's blur back in where the fit was only middling.
   Fallback gate;
   gate.contrast = true;
   gate.contrast_low = params.contrast_low;
@@ -61,8 +62,8 @@ void soft_pass(const Image& src, const float* a0, const Params& params, int long
   });
 }
 
-}  // namespace
-
+// The refined alpha before the source's own alpha is applied: what the
+// brush edits go on top of.
 std::vector<float> filtered_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
                                   int threads) {
   std::vector<float> alpha(size_t(src.width) * src.height);
@@ -82,6 +83,8 @@ std::vector<float> filtered_alpha(const Image& src, const float* a0, const Param
   }
   return alpha;
 }
+
+}  // namespace
 
 std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
                                  int threads) {
@@ -112,8 +115,8 @@ std::pair<int, int> Renderer::strips_reading(int y0, int y1) const {
   return {first, last};
 }
 
-// Rows [y0, y1) of the finished alpha, the edits on the filtered alpha and
-// then the source's alpha, into alpha_ from row crop_y0.
+// Finishes rows [y0, y1) of the alpha (edits, then the source's own alpha)
+// into alpha_, which starts at row crop_y0.
 void Renderer::alpha_rows(int y0, int y1, int crop_y0, const Edits* edits) {
   const int w = src_.width;
   parallel_for(y0, y1, threads_, [&](int lo, int hi) {
@@ -140,8 +143,8 @@ void Renderer::render(int first, int last, const Edits* edits, const std::atomic
   for (int strip = first; strip < last; ++strip) {
     if (cancel && cancel->load()) throw Cancelled();
     const int y0 = strip * kStripRows, y1 = std::min(h, y0 + kStripRows);
-    // The strip's alpha goes in after room for the halo above, which is only
-    // filled in if the strip needs blur fusion.
+    // Leave room for the halo above; it's only filled in if the strip needs
+    // blur fusion.
     const int h0 = std::max(0, y0 - halo_), h1 = std::min(h, y1 + halo_);
     alpha_.resize(size_t(h1 - h0) * w);
     alpha_rows(y0, y1, h0, edits);
@@ -152,8 +155,8 @@ void Renderer::render(int first, int last, const Edits* edits, const std::atomic
       return q > 0 && q < maxval;
     });
     if (band) {
-      // Blur fusion on the strip plus a halo of rows above and below, the
-      // same crop the Python reference uses.
+      // Blur fusion needs rows above and below the strip (the halo), or the
+      // colors would change at strip boundaries.
       alpha_rows(h0, y0, h0, edits);
       alpha_rows(y1, h1, h0, edits);
       guide_.resize(size_t(h1 - h0) * w * 3);

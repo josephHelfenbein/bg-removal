@@ -10,7 +10,8 @@
 namespace bgremove {
 namespace {
 
-// Just enough JSON for a flat object of strings, numbers and booleans.
+// Just enough JSON for params.json, a flat object of numbers and booleans.
+// Not worth a JSON library dependency.
 class FlatJson {
  public:
   explicit FlatJson(const std::string& text) : s_(text) {}
@@ -159,8 +160,8 @@ const Params& default_params() {
   static const Params params = [] {
     std::set<std::string> seen;
     Params p = parse(embedded::kParamsJson, Params(), seen);
-    // The embedded file has to set everything, otherwise the struct's
-    // initializers would silently stand in for tuned values.
+    // Require every key, so a setting missing from params.json is an error
+    // rather than silently falling back to the struct's default.
     if (seen.size() != kParamCount) {
       throw Error(ErrorKind::BadArgs, "params.json must set all " + std::to_string(kParamCount) + " keys");
     }

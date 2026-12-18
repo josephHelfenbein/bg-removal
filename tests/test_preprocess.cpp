@@ -1,5 +1,5 @@
-// The resampler and model input against PIL / the Python reference, and the
-// alpha upsampler against refine_ref.bilinear_resize.
+// The model's input against what the Python reference (and so BiRefNet's own
+// code) gives it, and the alpha upscaling against the reference's.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -36,7 +36,7 @@ Diff diff(const std::vector<uint8_t>& a, const Image& b) {
 
 }  // namespace
 
-// Spec tolerance: mean abs difference <= 0.5 levels, max <= 1.
+// At most off by one level, and by half a level on average.
 TEST(Resample, MatchesPilBilinear) {
   const auto cases = golden::lines(golden::path("resize/cases.txt"));
   ASSERT_FALSE(cases.empty());
@@ -67,8 +67,8 @@ TEST(Resample, SixteenBitSourcesAreRoundedTo8BitsFirst) {
   EXPECT_EQ(resize_like_pil(src, 3, 1, 1), (std::vector<uint8_t>{0, 1, 255}));
 }
 
-// End to end through the C++ decoder, resampler and LittleCMS, against
-// common.model_image. Same tolerance as the resampler.
+// Decoding, resizing and color conversion together, against the reference's
+// model_image. Same tolerance as the resampler.
 TEST(ModelImage, MatchesPythonReference) {
   for (const char* name : {"01_jpeg_exif6.jpg", "02_png16_p3.png", "03_png_rgba.png", "04_gray.png", "05_tiff16.tif"}) {
     SCOPED_TRACE(name);

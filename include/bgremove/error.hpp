@@ -6,12 +6,12 @@
 
 namespace bgremove {
 
-// The values are the CLI exit codes.
+// The values double as the command-line tool's exit codes.
 enum class ErrorKind {
   BadArgs = 2,
   BadInput = 3,  // unsupported, corrupt or oversized
-  Model = 4,     // model missing, hash mismatch, or execution provider failure
-  Output = 5,    // output could not be written
+  Model = 4,     // model missing or damaged, or ONNX Runtime failed
+  Output = 5,    // the output couldn't be written
 };
 
 class Error : public std::runtime_error {
@@ -24,8 +24,8 @@ class Error : public std::runtime_error {
   ErrorKind kind_;
 };
 
-// Thrown when a cancel flag stops work in progress, as the desktop app does
-// when a new image arrives. Not an Error: it has no exit code.
+// Thrown when work is cancelled, e.g. when the app's user opens another image
+// before the last one finished. It isn't an Error because it isn't a failure.
 class Cancelled : public std::exception {
  public:
   const char* what() const noexcept override { return "cancelled"; }

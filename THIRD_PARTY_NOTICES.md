@@ -1,24 +1,23 @@
 # Third-party notices
 
-BG Remove is built on the software and model below. The Linux tarball contains the app,
-the model and ONNX Runtime's libraries; ONNX Runtime's own notices for the code it
-includes are in `onnxruntime-ThirdPartyNotices.txt` next to this file. On Linux the image
-libraries and Qt are the system's, linked at run time. The macOS app, BG Remove.app,
-ships everything it loads (see below).
+BG Remove uses the software and model below. Built from source, the libraries come from
+your system (Homebrew, or your Linux distribution) and the model is downloaded during the
+build. The packaging scripts bundle some of them, as the last column says. The Linux
+tarball also includes ONNX Runtime's own notices, `onnxruntime-ThirdPartyNotices.txt`.
 
 | Component | Version | License | How BG Remove uses it |
 | --- | --- | --- | --- |
-| BiRefNet weights (`ZhengPeng7/BiRefNet`) | revision in `tools/MODEL.lock` | MIT | downloaded from Hugging Face and converted to ONNX when the app is built; shipped with the app |
-| ONNX Runtime | 1.32.0 | MIT | shipped |
-| libjpeg-turbo | 3.2.0 | IJG, BSD-3-Clause, zlib | system library; shipped on macOS |
-| libspng | 0.7.4 | BSD-2-Clause | system library; shipped on macOS |
-| libwebp, libwebpmux, libsharpyuv | 1.6.0 | BSD-3-Clause | system library; shipped on macOS |
-| libtiff | 4.7.2 | libtiff (BSD-style) | system library; shipped on macOS |
-| Little CMS | 2.19 | MIT | system library; shipped on macOS |
-| zlib-ng | 2.3.3 | zlib | system library; shipped on macOS |
-| zstd | 1.5.7 | BSD-3-Clause (chosen of BSD-3-Clause or GPL-2.0) | libtiff's; shipped on macOS |
-| liblzma (XZ Utils) | 5.8 | 0BSD | libtiff's; shipped on macOS |
-| CUDA, cuDNN, TensorRT | 13.x, 9.x, 10.14 | NVIDIA proprietary | not shipped; installed by the user |
+| BiRefNet weights (`ZhengPeng7/BiRefNet`) | revision in `tools/MODEL.lock` | MIT | downloaded and converted to ONNX during the build; bundled |
+| ONNX Runtime | 1.32.0 | MIT | bundled |
+| libjpeg-turbo | 3.2.0 | IJG, BSD-3-Clause, zlib | system library; bundled on macOS |
+| libspng | 0.7.4 | BSD-2-Clause | system library; bundled on macOS |
+| libwebp, libwebpmux, libsharpyuv | 1.6.0 | BSD-3-Clause | system library; bundled on macOS |
+| libtiff | 4.7.2 | libtiff (BSD-style) | system library; bundled on macOS |
+| Little CMS | 2.19 | MIT | system library; bundled on macOS |
+| zlib-ng | 2.3.3 | zlib | system library; bundled on macOS |
+| zstd | 1.5.7 | BSD-3-Clause (chosen of BSD-3-Clause or GPL-2.0) | libtiff's; bundled on macOS |
+| liblzma (XZ Utils) | 5.8 | 0BSD | libtiff's; bundled on macOS |
+| CUDA, cuDNN | 13.x, 9.x | NVIDIA proprietary | optional, Linux only; never bundled |
 
 **BG Remove.app** contains the libraries above, the model (`Contents/Resources/models`),
 Qt and the libraries Homebrew's Qt is built with, all in `Contents/Frameworks` and
@@ -48,17 +47,8 @@ Qt and the LGPL libraries are separate dynamic libraries in the app, so they can
 replaced with other builds of the same version. Their source is at qt.io, gnome.org
 and gnu.org, and Homebrew's formulas record exactly which release each one is.
 
-RMBG-2.0 (CC BY-NC 4.0) was only ever a reference and is never shipped. GoogleTest and
-the Python packages in `tools/requirements.txt` are used for development only and are
-not distributed.
-
-**NVIDIA's terms, for the record.** None of NVIDIA's files are in the Linux tarball. If they
-were: the CUDA EULA (Attachment A) lets an application ship the listed runtime files,
-which include `libcudart`, `libcublas`, `libcublasLt` and `libcurand`. cuDNN's license,
-and the TensorRT SLA (which isn't in TensorRT's tarball; it's on NVIDIA's documentation
-site), let an application ship their runtime `.so` files. All three ask that the
-application do substantially more than the library, that only the application use the
-shipped files, and that its own terms be consistent with NVIDIA's.
+GoogleTest and the Python packages in `tools/requirements*.txt` are only used to build
+and test, and are never bundled.
 
 The license texts follow.
 

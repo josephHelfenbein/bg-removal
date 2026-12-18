@@ -1,5 +1,5 @@
-// The guided filter and blur fusion: against naive versions, and against
-// refine_ref on the fixtures from tools/make_golden.py.
+// The guided filter and blur fusion, against slow straightforward versions
+// written here and against the Python reference (tools/refine_ref.py).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -154,7 +154,7 @@ TEST(BoxMean, MatchesNaive) {
   }
 }
 
-// Spec check: within 1e-5 of an O(N r^2) version on a 64x64 random image.
+// The fast filter against the slow one above, within 1e-5.
 TEST(GuidedFilter, MatchesNaive) {
   const int w = 64, h = 64;
   const Image src = random_image(w, h, 3, 8, 7);
@@ -354,8 +354,7 @@ TEST(BoxBlur, MatchesCv2Semantics) {
   }
 }
 
-// Spec (Phase 3 exit): alpha within 1/255 mean of the Python refine. The
-// composed output is held to the same bound, in output levels.
+// Against the Python reference: alpha and colors within 1/255 on average.
 TEST(Refine, MatchesPythonReference) {
   const auto cases = golden::lines(golden::path("refine/cases.txt"));
   ASSERT_FALSE(cases.empty());

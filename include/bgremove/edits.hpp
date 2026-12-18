@@ -6,10 +6,9 @@
 
 namespace bgremove {
 
-// Brush strokes painted over a cutout's alpha, as the app's Erase and Restore
-// brushes make them. They go on the refined alpha before the source's own
-// alpha is multiplied in, so Restore can't bring back what the source itself
-// has transparent.
+// The app's Erase and Restore brush strokes. They're applied to the refined
+// alpha before the source image's own alpha is multiplied in, so Restore
+// can't make visible what was already transparent in the original file.
 
 enum class Brush {
   Erase,    // toward alpha 0
@@ -23,8 +22,8 @@ struct Point {
 struct Stroke {
   Brush brush = Brush::Erase;
   double radius = 10;     // image pixels
-  double hardness = 0.5;  // the part of the radius painted at full strength; the rest fades out
-  std::vector<Point> points;  // the path; one point is a single dab
+  double hardness = 0.5;  // fraction of the radius at full strength; the rest fades out
+  std::vector<Point> points;  // one point is a single dab
 };
 
 struct PixelRect {
@@ -32,10 +31,9 @@ struct PixelRect {
   bool empty() const { return x0 >= x1 || y0 >= y1; }
 };
 
-// The edits for one image: what the strokes so far do to each pixel's alpha.
-// A stroke paints its whole path at once, so where it crosses itself it
-// doesn't build up; each stroke goes over the ones before it. Costs 4 bytes a
-// pixel from the first stroke on, nothing before.
+// All the strokes painted on one image so far. A stroke that crosses itself
+// doesn't get stronger where it overlaps, which is how painting tools usually
+// behave. Nothing is allocated until the first stroke, then 4 bytes a pixel.
 class Edits {
  public:
   Edits() = default;
@@ -45,24 +43,23 @@ class Edits {
   int height() const { return height_; }
   bool empty() const { return cover_.empty(); }  // nothing painted
 
-  // Paints `stroke` over the edits so far and returns the pixels it may have
-  // changed (empty if it's entirely outside the image). Throws Error(BadArgs)
-  // for a radius that isn't positive, a hardness outside [0, 1] or a point
-  // that isn't finite.
+  // Adds a stroke and returns the area it may have changed (empty if it's
+  // outside the image). Throws Error(BadArgs) for a bad radius, hardness or
+  // point.
   PixelRect paint(const Stroke& stroke);
 
-  // Puts the edits on rows [y0, y1) of a full-size alpha, `alpha` pointing at
-  // row y0: alpha * (1 - cover) + fill. Leaves it as it is where nothing was
-  // painted.
+  // Applies the edits to rows [y0, y1) of a full-size alpha. `alpha` points
+  // at row y0.
   void apply(float* alpha, int y0, int y1) const;
 
-  // Whether row y does the same to the alpha in both, which are the same size.
+  // Whether row y comes out the same under both. Used to find which rows a
+  // new stroke or an undo actually changed.
   bool same_row(const Edits& other, int y) const;
 
  private:
   int width_ = 0, height_ = 0;
-  // Per pixel, as fractions of 65535: how much of the alpha the strokes
-  // replace, and what they replace it with, times that.
+  // Per pixel, scaled to 0..65535: new alpha = alpha * (1 - cover) + fill.
+  // 16 bits is plenty for a brush and halves the memory of floats.
   std::vector<uint16_t> cover_, fill_;
 };
 

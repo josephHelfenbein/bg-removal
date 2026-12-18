@@ -1,8 +1,8 @@
-"""Tests for the reference refine."""
+"""Tests for refine_ref.py."""
 import numpy as np
 import pytest
 
-import common
+import reference
 import refine_ref as rr
 
 
@@ -56,7 +56,7 @@ def test_guided_filter_matches_naive(r, eps):
 def make_source(bits, channels=3):
     dtype = np.uint16 if bits == 16 else np.uint8
     px = np.random.default_rng(2).integers(0, np.iinfo(dtype).max + 1, (48, 40, channels)).astype(dtype)
-    return common.Source(px, None, bits, None, None, None)
+    return reference.Source(px, None, bits, None, None, None)
 
 
 @pytest.mark.parametrize("bits", [8, 16])
@@ -64,7 +64,7 @@ def make_source(bits, channels=3):
 @pytest.mark.parametrize("no_refine", [False, True])
 def test_opaque_identity(bits, channels, no_refine, tmp_path):
     src = make_source(bits, channels)
-    params = common.load_params()
+    params = reference.load_params()
     a0 = np.ones((1024, 1024), np.float32)
     alpha, F, aq = rr.refine(src, a0, params, no_refine=no_refine)
     M = src.maxval
@@ -75,8 +75,8 @@ def test_opaque_identity(bits, channels, no_refine, tmp_path):
     assert (out[..., channels] == M).all()
     # Same again after a PNG round trip.
     path = tmp_path / "out.png"
-    common.write_png(path, out)
-    back = common.decode(path)
+    reference.write_png(path, out)
+    back = reference.decode(path)
     assert back.bits == bits
     assert np.array_equal(back.pixels, src.pixels)
     assert (back.alpha == M).all()
@@ -175,7 +175,7 @@ def test_contrast_gate_falls_back_on_a_flat_guide():
 
 def test_soft_pass_leaves_crisp_edges_alone():
     I = rr.guide_image(make_source(8, 3))
-    params = common.load_params()
+    params = reference.load_params()
     a0 = edge_a0()
     on = rr.guided_alpha(I, a0, params, 48)
     off = rr.guided_alpha(I, a0, dict(params, soft_pass=False), 48)
@@ -184,7 +184,7 @@ def test_soft_pass_leaves_crisp_edges_alone():
 
 def test_soft_pass_takes_over_where_the_model_is_soft():
     I = rr.guide_image(make_source(8, 3))
-    params = common.load_params()
+    params = reference.load_params()
     a0 = soft_a0()
     alpha = rr.guided_alpha(I, a0, params, 48)
     r = rr.radius_at_scale(dict(params, radius_1024=params["soft_radius_1024"]), 48, 1)
@@ -199,7 +199,7 @@ def test_soft_pass_takes_over_where_the_model_is_soft():
 
 def test_refine_colors_has_plain_alpha_and_estimated_colors():
     src = make_source(8, 3)
-    params = common.load_params()
+    params = reference.load_params()
     a0 = soft_a0()  # wide enough to leave edge pixels in a 40-pixel-wide image
     alpha, F, aq = rr.refine(src, a0, params, plain_alpha=True)
     plain, _, _ = rr.refine(src, a0, params, no_refine=True)

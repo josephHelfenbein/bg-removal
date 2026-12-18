@@ -1,5 +1,5 @@
-// Exit codes from the spec, checked by running the real binary. None of these
-// get as far as inference, so they don't need the model.
+// The command-line tool's exit codes, checked by running it. None of these
+// get as far as running the model, so they don't need it.
 #include <gtest/gtest.h>
 #include <sys/wait.h>
 
@@ -67,6 +67,7 @@ TEST_F(Cli, BadArgumentsExitWith2) {
   EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("f.png")), 2);
   // Options that are gone.
   EXPECT_EQ(run(shell_quote(input_) + " --device dml -o " + out("d.png")), 2);
+  EXPECT_EQ(run(shell_quote(input_) + " --device tensorrt -o " + out("e.png")), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --timings -o " + out("t.png")), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --recursive -o " + out("r.png")), 2);
   EXPECT_EQ(run(shell_quote(input_) + " --precision fp16 -o " + out("f.png")), 2);

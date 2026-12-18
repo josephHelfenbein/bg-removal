@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
-"""Fetch the pinned BiRefNet from Hugging Face and export it to ONNX.
+"""Download the pinned BiRefNet from Hugging Face and convert it to ONNX.
 
     export_onnx.py OUT.onnx
 
-CMake runs this once per build tree to make the model the app bundles. It
-downloads hf_repo at hf_revision from tools/MODEL.lock into the Hugging Face
-cache, checks model.safetensors against hf_weights_sha256, loads the weights
-in FP32 on the CPU and exports a fixed 1x3x1024x1024 float32 input to the last
-decoder output as logits (the caller applies the sigmoid).
+CMake runs this the first time a build tree is configured. BiRefNet is only
+published as PyTorch weights, and the app runs models with ONNX Runtime, so
+the conversion happens here rather than shipping a 929 MB file in the repo.
 
-BiRefNet's decoder uses torchvision's deform_conv2d, which the exporter can't
-write out of the box, so a custom symbolic maps it to ONNX DeformConv at
-opset 19, which ONNX Runtime runs natively. It uses the TorchScript exporter
-(dynamo=False), which is why torch is pinned.
+The download is pinned to the revision in tools/MODEL.lock and checked
+against the hash there. The ONNX file takes a 1x3x1024x1024 image and returns
+the last decoder stage's logits; the app applies the sigmoid itself.
 
-The result is written to OUT.onnx.partial and renamed when the export is done,
-so an interrupted build doesn't leave a half-written model behind. If its
-SHA-256 isn't onnx_sha256 from the lock file, that's printed as a warning: the
-reference export was made on macOS, and other platforms may not give the same
-bytes.
+The output is written to OUT.onnx.partial first and renamed at the end, so an
+interrupted build can't leave a half-written model that looks finished. If
+the result's hash differs from the one in MODEL.lock, it's a warning, not an
+error: the reference export was made on macOS, and another platform's
+PyTorch may not produce the exact same bytes.
 """
 from __future__ import annotations
 
@@ -28,12 +25,18 @@ import time
 import warnings
 from pathlib import Path
 
-import common
+import pinned_model
 
-OPSET = 19
+OPSET = 19  # the first ONNX version with DeformConv
 
 
 def register_deform_conv_symbolic() -> None:
+    """Teach the exporter about BiRefNet's deformable convolutions.
+
+    PyTorch's exporter doesn't know torchvision's deform_conv2d. ONNX has an
+    equivalent DeformConv op that ONNX Runtime runs natively, so this maps one
+    to the other.
+    """
     from torch.onnx import register_custom_op_symbolic
     from torch.onnx.symbolic_helper import parse_args
 
@@ -52,7 +55,7 @@ def check_weights(lock: dict[str, str]) -> None:
     from huggingface_hub import hf_hub_download
 
     path = hf_hub_download(lock["hf_repo"], "model.safetensors", revision=lock["hf_revision"])
-    digest = common.file_sha256(path)
+    digest = pinned_model.file_sha256(path)
     if digest != lock["hf_weights_sha256"]:
         sys.exit(f"export_onnx.py: {path} has SHA-256 {digest}, expected {lock['hf_weights_sha256']}")
 
@@ -61,10 +64,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path)
     args = ap.parse_args()
-    lock = common.read_lock()
+    lock = pinned_model.read_lock()
 
     import torch
 
+    # BiRefNet returns one output per decoder stage; only the last, finest one
+    # is used, so the exported graph returns just that.
     class LastOutput(torch.nn.Module):
         def __init__(self, model):
             super().__init__()
@@ -78,19 +83,22 @@ def main() -> int:
     warnings.simplefilter("ignore")
     print(f"fetching {lock['hf_repo']} at {lock['hf_revision'][:12]} from Hugging Face", flush=True)
     check_weights(lock)
-    model = common.load_model("cpu")
+    model = pinned_model.load_model()
 
     print(f"exporting to {args.out}", flush=True)
     t0 = time.perf_counter()
     register_deform_conv_symbolic()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     partial = args.out.with_name(args.out.name + ".partial")
-    x = torch.zeros(1, 3, common.MODEL_SIZE, common.MODEL_SIZE)
+    x = torch.zeros(1, 3, pinned_model.MODEL_SIZE, pinned_model.MODEL_SIZE)
     with torch.inference_mode():
+        # dynamo=False: the older TorchScript exporter, the one the mapping
+        # above works with. It's deprecated, which is one reason torch is
+        # pinned in requirements.txt.
         torch.onnx.export(LastOutput(model).eval(), (x,), str(partial), dynamo=False, opset_version=OPSET,
                           input_names=["input"], output_names=["logits"], do_constant_folding=True)
     partial.replace(args.out)
-    digest = common.file_sha256(args.out)
+    digest = pinned_model.file_sha256(args.out)
     print(f"exported in {time.perf_counter() - t0:.0f} s, {args.out.stat().st_size / 1e6:.0f} MB, "
           f"SHA-256 {digest}")
     if digest != lock["onnx_sha256"]:

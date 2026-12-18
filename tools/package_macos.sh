@@ -1,24 +1,21 @@
 #!/bin/sh
-# Builds BG Remove, the desktop app, as a disk image: BG Remove.app with Qt,
-# ONNX Runtime, the image libraries and the model inside, so it runs on a Mac
-# without Homebrew. macdeployqt bundles the libraries; this script then drops
-# what the app doesn't use, adds the model and the license files, checks that
-# nothing loads from outside the app or the system, signs it, runs it once on
-# a test image, and packs it with an Applications link.
+# Packages BG Remove as a .dmg that runs on a Mac without Homebrew: Qt,
+# ONNX Runtime, the image libraries and the model all go inside the app. Not
+# needed to build and run the app from source.
 #
 #   tools/package_macos.sh ONNXRUNTIME_ROOT [OUT_DIR]
 #
-# OUT_DIR defaults to work/release; the build tree is build-app/. The model is
-# the one CMake exports from Hugging Face when it configures that tree, which
-# needs the Python venv (see the README), or BGREMOVE_MODEL, an export you
-# already have, such as build/models/birefnet_general_1024.onnx.
-# BGREMOVE_CHECK_IMAGE picks the test image (default: a desktop picture).
-# Signed ad hoc; set CODESIGN_IDENTITY to sign with a Developer ID instead.
-# Needs Homebrew's qtbase.
+# ONNXRUNTIME_ROOT is Microsoft's unpacked macOS release of ONNX Runtime.
+# OUT_DIR defaults to work/release. It builds in build-app/, which exports the
+# model the first time; set BGREMOVE_MODEL to reuse an export you already have
+# (e.g. build/models/birefnet_general_1024.onnx). Before packing, it runs the
+# finished app once on a desktop picture (or BGREMOVE_CHECK_IMAGE) and fails if
+# the app loaded anything from outside itself. Signed ad hoc unless
+# CODESIGN_IDENTITY names a Developer ID.
 set -eu
 
 if [ $# -lt 1 ]; then
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -127,11 +124,12 @@ if grep -q '^ERROR' "$stage/macdeployqt.log"; then
   grep '^ERROR' "$stage/macdeployqt.log" >&2
   fail "macdeployqt couldn't deploy everything"
 fi
-# Qt's image readers: the app decodes with bgremove's own decoder.
+# The app decodes images itself, so Qt's image format plugins are dead weight.
 rm -rf "$app/Contents/PlugIns/imageformats"
 
-# Search paths that point outside the app (the build's ONNX Runtime folder,
-# Homebrew's lib) go; only @executable_path and @loader_path ones stay.
+# Remove library search paths that point outside the app (the build's ONNX
+# Runtime folder, Homebrew), so the app can't quietly load the build
+# machine's copies and then fail on someone else's Mac.
 macho_files "$app" > "$stage/machos"
 while IFS= read -r f; do
   for r in $(macho_rpaths "$f"); do
@@ -193,15 +191,16 @@ done
 minos=$(while IFS= read -r f; do macho_minos "$f"; done < "$stage/machos" | sort -t. -k1,1n -k2,2n | tail -n 1)
 plutil -replace LSMinimumSystemVersion -string "$minos" "$app/Contents/Info.plist"
 
-# Sign from the inside out: libraries and plugins, frameworks, then the app.
+# codesign needs nested code signed before what contains it: libraries and
+# plugins first, then frameworks, then the app.
 find "$app/Contents/Frameworks" "$app/Contents/PlugIns" -name '*.dylib' -type f > "$stage/dylibs"
 while IFS= read -r f; do sign "$identity" "$f"; done < "$stage/dylibs"
 for framework in "$app/Contents/Frameworks"/*.framework; do sign "$identity" "$framework"; done
 sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 
-# Run it once, as a user without Homebrew or the build tree would: --check
-# opens the image, checks and runs the bundled model and saves the cutout.
+# Run it once with an empty environment, as on a Mac without Homebrew or the
+# build tree, and record every library it loads.
 check_image=${BGREMOVE_CHECK_IMAGE:-}
 if [ -z "$check_image" ]; then
   picture=$(find "/System/Library/Desktop Pictures" -maxdepth 1 \( -name '*.heic' -o -name '*.jpg' \) | head -n 1)

@@ -1,8 +1,8 @@
-// The in-memory API (bgremove/remover.hpp) against the CLI's streaming path:
-// the same matte and settings must give the same file bytes; and an
-// EditableCutout, however its edits got there, against cutout() with the same
-// edits. No model is needed; the mattes are the golden refine cases' stand-in
-// alphas.
+// The app's API (bgremove/remover.hpp). Saving a cutout must give the same
+// file as the command-line tool, and an EditableCutout must end up the same
+// as a fresh cutout() with the same edits, however many strokes, undos and
+// cancels it went through. Uses made-up model outputs, so it doesn't need the
+// model.
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -56,7 +56,7 @@ class RemoverApi : public ::testing::Test {
   }
   void TearDown() override { fs::remove_all(dir_); }
 
-  // What the CLI writes: the rows streamed straight into the file.
+  // What the command-line tool writes: rows streamed straight to the file.
   std::vector<uint8_t> streamed(const Matte& matte, const CutoutOptions& o, OutputFormat format) const {
     const std::string path = (dir_ / "streamed").string();
     const Params& params = default_params();

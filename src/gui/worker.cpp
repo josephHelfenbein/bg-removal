@@ -14,19 +14,17 @@ namespace {
 
 QString message_of(const std::exception& e) { return QString::fromStdString(e.what()); }
 
-// The providers to load the model on, in order, until one works. With CUDA
-// compiled in that's CUDA and then the CPU. TensorRT is left out: the first
-// time, it spends minutes and up to 10 GB building an engine, which the app
-// would sit through on "Loading the model…". BGREMOVE_APP_DEVICE (auto, cpu,
-// cuda, tensorrt) names one instead, for the tests and for trying another.
+// Devices to try, in order. With CUDA built in: CUDA, then the CPU, so the
+// same build works with or without an NVIDIA GPU. BGREMOVE_APP_DEVICE picks
+// one instead; the tests use it to force the CPU.
 std::vector<Device> devices_to_try() {
   const QString name = qEnvironmentVariable("BGREMOVE_APP_DEVICE");
   if (!name.isEmpty()) {
-    for (Device d : {Device::Auto, Device::Cpu, Device::Cuda, Device::TensorRT}) {
+    for (Device d : {Device::Auto, Device::Cpu, Device::Cuda}) {
       if (name == device_name(d)) return {d};
     }
     throw Error(ErrorKind::BadArgs, "BGREMOVE_APP_DEVICE is " + name.toStdString() +
-                                        "; it can be auto, cpu, cuda or tensorrt");
+                                        "; it can be auto, cpu or cuda");
   }
 #if defined(BGREMOVE_HAVE_CUDA)
   return {Device::Cuda, Device::Cpu};
@@ -41,8 +39,9 @@ std::vector<Device> devices_to_try() {
 struct Worker::Editing {
   std::shared_ptr<const Result> result;  // keeps the matte the cutout refers to
   std::unique_ptr<EditableCutout> cutout;
-  // Every stroke but the last of the latest list, painted, and their ids: the
-  // last one is the one still being drawn, so it's painted on a copy.
+  // All strokes except the last, already painted. While a stroke is being
+  // drawn it changes on every mouse move, so only it is repainted each time,
+  // onto a copy of this.
   Edits base;
   std::vector<int> base_ids;
 };
@@ -123,8 +122,8 @@ void Worker::process(int job, const QString& path) {
 Edits Worker::edits_for(const std::vector<EditStroke>& strokes) {
   const Image& image = editing_->cutout->image();
   if (strokes.empty()) return Edits(image.width, image.height);
-  // Paint onto the cached strokes if the new list starts with them (a stroke
-  // growing, or a new one after it); start again if it doesn't (an undo).
+  // Reuse the painted strokes if the new list starts with them (a stroke
+  // growing, or a new one added). Otherwise, e.g. after an undo, start over.
   std::vector<int> ids;
   for (size_t i = 0; i + 1 < strokes.size(); ++i) ids.push_back(strokes[i].id);
   std::vector<int>& base_ids = editing_->base_ids;
@@ -160,7 +159,8 @@ void Worker::save(int job, const QString& path, OutputFormat format) {
     const Params& params = default_params();
     const Image& image = editing_->cutout->image();
     if (format == OutputFormat::Webp && image.bits == 16) {
-      // WebP is 8-bit only: cut out again at 8 bits, as the CLI does.
+      // WebP is 8-bit only, so render it again at 8 bits rather than just
+      // truncating the 16-bit cutout.
       CutoutOptions eight;
       eight.bits = 8;
       eight.edits = &editing_->cutout->edits();

@@ -1,12 +1,13 @@
-# What tools/make_golden.py needs to write the C++ tests' reference data.
-# Pinned exactly because BiRefNet loads its own model code from the Hub
-# (trust_remote_code), and that code has broken on newer transformers/timm
-# releases before. On macOS these are the plain PyPI wheels.
+# What building the app needs: tools/export_onnx.py uses these to download
+# BiRefNet and convert it to ONNX. The tests need requirements-tests.txt
+# instead, which includes this file.
+#
+# Pinned exactly, because BiRefNet's model code is downloaded from Hugging
+# Face and has broken with newer transformers and timm releases before.
 torch==2.15.0
 torchvision==0.29.2
 numpy==1.26.4
 pillow==13.0.0
-opencv-python==4.11.0.86
 timm==1.0.31
 kornia==0.9.2
 einops==0.8.2
@@ -16,4 +17,3 @@ huggingface-hub==2.4.0
 accelerate==1.16.0
 safetensors==0.8.0
 onnx==1.23.2
-pytest==9.2.0

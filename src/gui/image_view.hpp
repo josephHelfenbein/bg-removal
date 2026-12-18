@@ -11,23 +11,19 @@
 
 namespace bgremove::gui {
 
-// Shows a cutout over a checkerboard, so transparency shows, or a message in
-// the middle when there's no cutout. It starts fitted to the widget and can be
-// zoomed and panned the way Preview does it:
+// Shows the cutout over a checkerboard so transparent areas are visible.
+// Zoom and pan follow macOS Preview, since that's what Mac users expect:
 //   pinch, or Command-scroll         zoom around the pointer
-//   scroll, or drag                  pan, once the image is bigger than the view
-//   double-click, or smart zoom      fit, or 100% at the point clicked (200%
-//                                    for an image whose fitted size is 100%)
-//   zoom_in/out, actual_size, fit    the View menu's commands
-// The scale is points per image pixel, so 1 is 100%: one image pixel per
-// point, as Preview's actual size. Zooming out past the fitted size goes back
-// to fit, which also follows the widget's size.
+//   scroll, or drag                  pan
+//   double-click, or smart zoom      toggle between fit and 100%
+// Scale 1 means one image pixel per screen point.
 //
-// With the Erase or Restore tool, dragging paints a stroke instead, which the
-// view draws tinted at once and reports through stroke_changed(); the window
-// has it rendered and puts the result in with update_rows(). Holding Space
-// pans as the Pan tool does. While restoring, the original shows faintly
-// behind the cutout, so you can see what there is to bring back.
+// With the Erase or Restore tool, dragging paints instead. Rendering a stroke
+// properly takes a moment, so the view draws it as a tinted band right away
+// and reports it through stroke_changed(); the window gets it rendered and
+// hands back the real pixels through update_rows(). While restoring, the
+// original image shows faintly behind the cutout so you can see what's there
+// to bring back.
 class ImageView : public QWidget {
   Q_OBJECT
 

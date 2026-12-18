@@ -4,9 +4,8 @@
 //   BG Remove --check IMAGE OUTPUT    no window: cuts out IMAGE, saves it as
 //                                     OUTPUT and exits, 0 if that worked
 //
-// --check is how the packaging script tests an app bundle end to end: it
-// finds and checks the bundled model, runs it and saves through the same
-// window code as a dropped image, without dialogs.
+// --check lets the packaging scripts test a finished app end to end without
+// a screen: it goes through the same window code as a dropped image.
 
 #include <QStringList>
 

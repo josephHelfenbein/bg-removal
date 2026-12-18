@@ -22,12 +22,12 @@ struct OutputSpec {
   int threads = 0;  // for compressing PNG and TIFF; 0 means all cores
 };
 
-// Takes the output a row at a time: interleaved samples, 16-bit ones
-// host-endian. The file is written to `path`.partial and only renamed into
-// place by finish(); a writer destroyed before that removes the partial file.
-// PNG and TIFF stream to disk, compressing a batch of rows at a time on
-// several threads. WebP has no streaming encoder, so it keeps the
-// image until finish(); it's 8-bit only, and gray input is written as RGB.
+// Writes an image a row at a time, so a big output never has to be in memory
+// all at once. It writes to `path`.partial and renames it in finish(), so a
+// failure or a cancel never leaves a half-written file under the real name.
+// WebP is the exception: libwebp can't stream, so it keeps the whole image
+// until finish(). WebP is also 8-bit only and has no gray, so gray is saved
+// as RGB.
 class ImageWriter {
  public:
   virtual ~ImageWriter() = default;

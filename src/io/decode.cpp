@@ -152,7 +152,7 @@ void finish_tiff_pixels(Image& img, bool min_is_white, bool associated_alpha) {
         for (int c = 0; c < img.channels; ++c) p[c] = T(maxval - p[c]);
       }
       if (associated_alpha) {
-        // Same as Pillow's RGBa -> RGBA: truncating division, left alone at 0 and max.
+        // Rounded the way Pillow does it, to match the Python reference.
         const uint32_t a = p[img.channels];
         if (a != 0 && a != maxval) {
           for (int c = 0; c < img.channels; ++c) p[c] = T(std::min(maxval, maxval * p[c] / a));
@@ -186,7 +186,7 @@ InputFormat sniff_format(const uint8_t* d, size_t n) {
 
 namespace {
 
-// One per format. These don't apply the orientation; decode_memory does.
+// One decoder per format. decode_memory applies the EXIF rotation after.
 Image decode_jpeg(const uint8_t* d, size_t n, const DecodeOptions& options, int* orientation) {
   TurboJpeg tj;
   if (!tj.h) bad_input("could not start the JPEG decoder");

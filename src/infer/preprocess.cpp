@@ -9,8 +9,8 @@
 namespace bgremove {
 namespace {
 
-// The constants and the coefficient math below follow Pillow's
-// src/libImaging/Resample.c so the result matches it bit for bit.
+// Ported from Pillow's src/libImaging/Resample.c, including its fixed-point
+// rounding, so the result matches it bit for bit.
 constexpr int kPrecisionBits = 32 - 8 - 2;
 
 struct Axis {

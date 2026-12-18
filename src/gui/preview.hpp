@@ -6,14 +6,13 @@
 
 namespace bgremove::gui {
 
-// The longest side of the small preview. At 2x on a Retina screen it's more
-// than any window gets, so a fitted or zoomed-out view never needs the full one.
+// The long side of the small preview. Drawing a 50 MP image scaled down on
+// every repaint is slow, so zoomed-out views use this copy instead. It's
+// bigger than any window, even on a Retina screen.
 inline constexpr int kPreviewSide = 4096;
 
-// What the window shows of an image (a cutout, or the original behind it):
-// 8-bit, premultiplied, gray shown as RGB, converted to sRGB if it has an RGB
-// ICC profile Qt can read. The cutout itself, at full size and depth, is what
-// gets saved.
+// The display copy of an image: 8-bit and premultiplied, as Qt draws fastest.
+// It's only for the screen; saving uses the full-quality cutout.
 struct Preview {
   QImage full;   // the image's size, for zooming in to its pixels
   QImage small;  // at most kPreviewSide on its long side; `full` itself if that's no bigger
@@ -21,9 +20,9 @@ struct Preview {
 
 Preview preview_of(const Image& image);
 
-// New rows for a preview after rows [y0, y1) of its image changed: rows from
-// full_y on of `full`, and from small_y on of `small` (null when the preview
-// has no separate small copy).
+// The rows of a preview that changed after an edit, so the window updates
+// a strip instead of converting the whole image again. Rows start at full_y
+// in `full` and small_y in `small` (null if there's no separate small copy).
 struct PreviewPatch {
   int full_y = 0;
   QImage full;

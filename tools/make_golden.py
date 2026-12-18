@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""Write the golden data the C++ tests compare against.
+"""Write the expected results the C++ tests compare against.
 
     make_golden.py OUT_DIR [--a0]
 
-OUT_DIR/decode/    one small file per decoder case, plus what the Python
-                   reference decoder makes of it (PNM, alpha as a separate
-                   PGM, ICC bytes). Files named bad_* must be rejected.
-OUT_DIR/resize/    random images and PIL's BILINEAR resize of each.
-OUT_DIR/synthetic/ the make_synthetic.py images, and model_image/ with the
-                   1024x1024 sRGB copy the Python reference feeds the model.
-OUT_DIR/upsample/  a random 1024x1024 float32 alpha and refine_ref's plain
-                   bilinear resize of it to a few sizes.
-OUT_DIR/refine/    images with a stand-in A0 (from their true alpha, so no
-                   model is needed), and what refine_ref makes of them with
-                   two sets of params: the float alpha and the composed PNG.
-OUT_DIR/a0/        with --a0: the reference A0 for each synthetic image as
-                   raw little-endian float32, from PyTorch on the CPU, cached
-                   in work/a0_cache/ by the input's SHA-256. nobg/ has the
-                   alpha refine_ref --no-refine writes for it, and refined/
-                   the full refined output.
+The C++ is a port of the Python code in this folder, so most tests run both
+on the same inputs and check that they agree. ctest runs this first.
 
-PNM samples are big-endian when maxval is 65535, as the format says. Does
-nothing if OUT_DIR was already written by the same version of this script.
+OUT_DIR/decode/    small image files covering each decoder case, and what
+                   the Python reference decodes them to. bad_* must be refused.
+OUT_DIR/resize/    random images and Pillow's resize of each.
+OUT_DIR/synthetic/ the make_synthetic.py images, and the 1024x1024 copy of
+                   each that the model sees.
+OUT_DIR/upsample/  a random model-sized alpha scaled up to a few sizes.
+OUT_DIR/refine/    images with a made-up model output (so no model is needed)
+                   and the reference's refined result, with two settings.
+OUT_DIR/a0/        with --a0: the real model's output for each synthetic
+                   image, from PyTorch on the CPU (cached in work/a0_cache/,
+                   since it takes a while), plus the reference's unrefined
+                   (nobg/) and refined (refined/) results.
+
+Does nothing if OUT_DIR was already written by the same version of this
+script.
 """
 from __future__ import annotations
 
@@ -35,11 +34,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageFilter
 
-import common
-import datasets
-import make_manifest
+import pinned_model
+import reference
 import refine_ref
 from make_synthetic import scene
 
@@ -70,14 +68,14 @@ def pattern(w: int, h: int, channels: int, seed: int, bits: int = 8) -> np.ndarr
 
 def exif_bytes(orientation: int) -> bytes:
     ex = Image.Exif()
-    ex[common.EXIF_ORIENTATION] = orientation
+    ex[reference.EXIF_ORIENTATION] = orientation
     ex[0x010F] = "bgremove test"  # Make, so the block has more than one tag
     return ex.tobytes()
 
 
 def p3_profile() -> bytes:
-    """Display P3 from macOS. Elsewhere any profile will do, since the decode
-    tests only check that the bytes come through."""
+    """Display P3 on macOS. Elsewhere any profile will do, since the decode
+    tests only check that it comes through intact."""
     if DISPLAY_P3.exists():
         return DISPLAY_P3.read_bytes()
     return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
@@ -101,8 +99,8 @@ def decode_cases(out: Path) -> list[str]:
     # PNG
     for name, a in [("png_rgb8", rgb8), ("png_rgba8", rgba8), ("png_gray8", gray8), ("png_ga8", ga8),
                     ("png_rgb16", rgb16), ("png_rgba16", rgba16), ("png_gray16", gray16), ("png_ga16", ga16)]:
-        common.write_png(out / f"{name}.png", a)
-    common.write_png(out / "png_rgb16_p3.png", rgb16, icc=icc)
+        reference.write_png(out / f"{name}.png", a)
+    reference.write_png(out / "png_rgb16_p3.png", rgb16, icc=icc)
     palette = im.quantize(64)
     palette.save(out / "png_palette.png")
     palette.save(out / "png_palette_trns.png", transparency=bytes(range(0, 256, 4)))
@@ -159,7 +157,7 @@ def decode_cases(out: Path) -> list[str]:
         if p.name.startswith("bad_"):
             lines.append(f"{p.name} error")
             continue
-        src = common.decode(p)
+        src = reference.decode(p)
         write_pnm(out / f"{p.stem}.pnm", src.pixels)
         if src.alpha is not None:
             write_pnm(out / f"{p.stem}.alpha.pgm", src.alpha)
@@ -209,12 +207,41 @@ def scene_alpha(w: int, h: int) -> np.ndarray:
     return np.maximum(ball, box)
 
 
+def fake_composites(out: Path, count: int, seed: int = 0) -> list[tuple[str, Path, np.ndarray]]:
+    """A few small composites of a wavy blob over a patterned background:
+    (name, image file, the true alpha as float64)."""
+    rng = np.random.default_rng(seed)
+    out.mkdir(parents=True, exist_ok=True)
+    composites = []
+    for i in range(count):
+        h, w = 240 + 16 * i, 320
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+        cx, cy = rng.uniform(0.35, 0.65) * w, rng.uniform(0.35, 0.65) * h
+        edge = 0.3 * h * (1 + 0.15 * np.sin(5 * np.arctan2(yy - cy, xx - cx) + i))
+        alpha = np.clip((edge - np.hypot(xx - cx, yy - cy)) / 6 + 0.5, 0, 1)
+        fg = np.stack([0.8 - 0.4 * yy / h, 0.3 + 0.4 * xx / w, np.full_like(xx, 0.2 + 0.2 * i)], -1)
+        bg = 0.5 + 0.3 * np.sin(np.stack([xx / 7, yy / 11, (xx + yy) / 13], -1))
+        image = fg * alpha[..., None] + bg * (1 - alpha[..., None])
+        name = f"fake_{i:02d}"
+        reference.write_png(out / f"{name}.png", to8(np.clip(image, 0, 1)))
+        composites.append((name, out / f"{name}.png", to8(alpha).astype(np.float64) / 255))
+    return composites
+
+
+def fake_a0(alpha_gt: np.ndarray, seed: int = 0) -> np.ndarray:
+    """A made-up model output: the true alpha shrunk to 1024x1024, blurred
+    and noisy, like the real thing but without needing the model."""
+    im = Image.fromarray(to8(alpha_gt))
+    im = im.resize((pinned_model.MODEL_SIZE, pinned_model.MODEL_SIZE), Image.BILINEAR).filter(ImageFilter.GaussianBlur(3))
+    a = np.asarray(im, np.float32) / 255
+    a += np.random.default_rng(seed).normal(0, 0.02, a.shape).astype(np.float32)
+    return np.clip(a, 0, 1)
+
+
 def refine_cases(out: Path) -> list[str]:
     """Returns cases.txt lines: case source params output_bits (0 = source depth) refine mode."""
     out.mkdir(parents=True, exist_ok=True)
-    sources = []  # (case name, file, true alpha)
-    for s in make_manifest.make_fake(out / "fake", 3):
-        sources.append((s.image.stem, s.image, datasets.load_alpha_gt(s.alpha)))
+    sources = fake_composites(out / "fake", 3)  # (case name, file, true alpha)
     w, h = 1300, 900  # big enough for several 256-row strips
     img, gt = scene(w, h, seed=21), scene_alpha(w, h)
     yy, xx = np.mgrid[0:h, 0:w]
@@ -226,10 +253,10 @@ def refine_cases(out: Path) -> list[str]:
         "big_rgba": np.dstack([to8(img), to8(vignette)]),
     }
     for name, a in variants.items():
-        common.write_png(out / f"{name}.png", a)
+        reference.write_png(out / f"{name}.png", a)
         sources.append((name, out / f"{name}.png", gt))
 
-    base = common.load_params()
+    base = reference.load_params()
     psets = {"default": base,
              "alt": dict(base, subsample_factor=2, radius_1024=4, eps=1e-3, fallback=False, soft_pass=False,
                          blur_size_1=30, blur_size_2=4)}
@@ -238,7 +265,7 @@ def refine_cases(out: Path) -> list[str]:
 
     a0s, files = {}, {}
     for case, file, gt in sources:
-        a0s[case], files[case] = datasets.fake_a0(gt), file
+        a0s[case], files[case] = fake_a0(gt), file
         a0s[case].astype("<f4").tofile(out / f"{case}.a0.f32")
     # Every case with both param sets, plus 8 -> 16 and 16 -> 8 bit output,
     # and --refine colors (plain alpha, estimated colors).
@@ -247,12 +274,12 @@ def refine_cases(out: Path) -> list[str]:
     jobs += [("big_rgb8", "default", 0, "colors"), ("big_rgba", "alt", 0, "colors")]
     lines = []
     for case, pset, bits, mode in jobs:
-        src = common.decode(files[case])
+        src = reference.decode(files[case])
         alpha, F, aq = refine_ref.refine(src, a0s[case], psets[pset], out_bits=bits or None,
                                          plain_alpha=mode == "colors")
         tag = f"{case}_{pset}" + (f"_d{bits}" if bits else "") + ("" if mode == "full" else f"_{mode}")
         alpha.astype("<f4").tofile(out / f"{tag}.alpha.f32")
-        common.write_png(out / f"{tag}.png", refine_ref.compose(src, F, aq, bits or None))
+        reference.write_png(out / f"{tag}.png", refine_ref.compose(src, F, aq, bits or None))
         lines.append(f"{case} {files[case].relative_to(out)} {pset} {bits} {mode}")
     return lines
 
@@ -262,33 +289,33 @@ def synthetic_cases(out: Path, with_a0: bool) -> None:
     subprocess.run([sys.executable, str(TOOLS / "make_synthetic.py"), str(syn)], check=True, capture_output=True)
     (out / "model_image").mkdir(exist_ok=True)
     for p in sorted(syn.iterdir()):
-        write_pnm(out / "model_image" / f"{p.stem}.ppm", np.asarray(common.model_image(common.decode(p))))
+        write_pnm(out / "model_image" / f"{p.stem}.ppm", np.asarray(reference.model_image(reference.decode(p))))
     if not with_a0:
         return
     for d in ("a0", "nobg", "refined"):
         (out / d).mkdir(exist_ok=True)
-    params = common.load_params()
+    params = reference.load_params()
     model = None
     for p in sorted(syn.iterdir()):
-        cache = common.a0_cache_path(p)
+        cache = reference.a0_cache_path(p)
         if cache.exists():
             a0 = np.load(cache)
         else:
-            model = model or common.load_model("cpu")
-            a0 = common.run_model(model, common.model_input(common.decode(p)), "cpu")
+            model = model or pinned_model.load_model()
+            a0 = pinned_model.run_model(model, reference.model_input(reference.decode(p)))
             cache.parent.mkdir(parents=True, exist_ok=True)
             np.save(cache, a0)
         a0.astype("<f4").tofile(out / "a0" / f"{p.stem}.f32")
-        src = common.decode(p)
+        src = reference.decode(p)
         _, _, aq = refine_ref.refine(src, a0, params, no_refine=True)
         write_pnm(out / "nobg" / f"{p.stem}.alpha.pgm", aq)
         _, F, aq = refine_ref.refine(src, a0, params)
-        common.write_png(out / "refined" / f"{p.stem}.png", refine_ref.compose(src, F, aq))
+        reference.write_png(out / "refined" / f"{p.stem}.png", refine_ref.compose(src, F, aq))
 
 
 def stamp(with_a0: bool) -> str:
     h = hashlib.sha256()
-    for f in ("make_golden.py", "common.py", "refine_ref.py", "make_synthetic.py", "make_manifest.py", "datasets.py",
+    for f in ("make_golden.py", "pinned_model.py", "reference.py", "refine_ref.py", "make_synthetic.py",
               "MODEL.lock"):
         h.update((TOOLS / f).read_bytes())
     h.update(b"a0" if with_a0 else b"")

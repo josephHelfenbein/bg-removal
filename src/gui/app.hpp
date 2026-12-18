@@ -5,8 +5,9 @@
 
 namespace bgremove::gui {
 
-// The application, which also passes on macOS's requests to open a file: an
-// image dropped on the Dock icon, or opened with the app from the Finder.
+// QApplication plus macOS's "open this file" requests, which arrive as
+// events rather than command-line arguments when an image is dropped on the
+// Dock icon or opened with the app from the Finder.
 class App : public QApplication {
   Q_OBJECT
 

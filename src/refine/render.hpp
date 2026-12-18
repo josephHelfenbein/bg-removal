@@ -14,49 +14,40 @@
 
 namespace bgremove {
 
-// The full-size alpha: the fast guided filter on the model's 1024x1024
-// output, with the fallback and the soft pass if params ask for them (or
-// plain bilinear upsampling with plain_alpha), then the source's own alpha.
-// width * height floats in [0, 1].
+// The full-size refined alpha (or with plain_alpha, just the model's alpha
+// scaled up), with the source's own alpha applied. width * height floats.
 std::vector<float> refined_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
                                  int threads);
-
-// refined_alpha before the source's alpha: what edits go on.
-std::vector<float> filtered_alpha(const Image& src, const float* a0, const Params& params, bool plain_alpha,
-                                  int threads);
 
 struct RenderOptions {
   int bits = 8;
   bool mask_only = false;
   Refine refine = Refine::Full;
   int threads = 0;
-  // If set, from any thread, refining (and the whole-image render()) throws
-  // Cancelled if it's up; Renderer::render takes a flag of its own.
+  // Checked while refining, so the app can abandon an image. May be null.
   const std::atomic<bool>* cancel = nullptr;
 };
 
-// Renders the output in strips of kStripRows rows. It refines once, as
-// options.refine says, and keeps the alpha, so strips can be rendered again
-// with other edits; each strip estimates foreground colors (unless it's
-// Refine::None or mask_only) only if it has pixels strictly between
-// transparent and opaque. `src` must outlive it.
+// Turns the model's alpha into the finished cutout, in strips of rows.
+// Working in strips keeps memory low for big images, and lets the app redo
+// only the strips a brush stroke touched. Edge colors are only estimated in
+// strips that have an edge in them, which on a typical photo skips most of
+// the image. `src` must outlive it.
 class Renderer {
  public:
   static constexpr int kStripRows = 256;
 
-  // Refines. Throws Cancelled if options.cancel is already up; render() takes
-  // its own.
+  // Does the slow part, refining the alpha, once. Throws Cancelled.
   Renderer(const Image& src, const float* a0, const Params& params, const RenderOptions& options);
 
   int strips() const { return (src_.height + kStripRows - 1) / kStripRows; }
 
-  // The strips whose output depends on the alpha in rows [y0, y1): their own
-  // rows and the rows blur fusion reads around them. [first, last).
+  // The strips [first, last) whose output depends on alpha rows [y0, y1),
+  // counting the rows around each strip that blur fusion reads.
   std::pair<int, int> strips_reading(int y0, int y1) const;
 
-  // Renders strips [first, last) with `edits` (null for none) on the alpha,
-  // calling emit(y, row) with each row, top to bottom. Throws Error(BadArgs)
-  // for edits of another size, and Cancelled before a strip if `cancel` is up.
+  // Renders strips [first, last) with `edits` (or null) and passes each
+  // finished row to emit, top to bottom. Throws Error(BadArgs) and Cancelled.
   void render(int first, int last, const Edits* edits, const std::atomic<bool>* cancel,
               const std::function<void(int y, const uint8_t* row)>& emit);
 
@@ -70,16 +61,14 @@ class Renderer {
   int threads_;
   int halo_;  // rows read above and below a strip
   size_t out_row_;
-  std::vector<float> filtered_;  // filtered_alpha, the whole image
-  // One strip at a time: its finished alpha with the halo, the guide image
-  // and foreground for blur fusion, and the output rows.
+  std::vector<float> filtered_;  // the refined alpha, before edits
+  // Per-strip buffers, reused.
   std::vector<float> alpha_, guide_, F_;
   BlurFusionScratch scratch_;
   std::vector<uint8_t> rows_;
 };
 
-// Renders the whole output with no edits, calling emit() with each row from
-// top to bottom: what the CLI writes.
+// The whole cutout with no edits, a row at a time, for the command-line tool.
 void render(const Image& src, const float* a0, const Params& params, const RenderOptions& options,
             const std::function<void(const uint8_t* row)>& emit);
 

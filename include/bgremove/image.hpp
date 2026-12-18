@@ -6,10 +6,10 @@
 
 namespace bgremove {
 
-// A decoded image: row-major, interleaved samples with alpha last. 16-bit
-// samples are host-endian uint16_t. EXIF orientation has already been applied
-// to the pixels; `exif` is kept as found in the file, minus any "Exif\0\0"
-// prefix, so the encoder can copy it with the orientation reset.
+// A decoded image: rows of interleaved samples, alpha last, 16-bit samples
+// in host byte order. The EXIF rotation has already been applied to the
+// pixels. The EXIF block itself is kept so it can be copied to the output
+// (with the rotation tag reset, since the pixels are already upright).
 struct Image {
   int width = 0;
   int height = 0;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write five synthetic test images, one per input variant we care about.
+"""Write five synthetic test images, each covering a different tricky input.
 
 Each one is a shaded ball and a box on a textured background:
 
@@ -10,7 +10,7 @@ Each one is a shaded ball and a box on a textured background:
     04_gray.png         8-bit gray PNG
     05_tiff16.tif       16-bit TIFF, Deflate
 
-The output is the same on every run.
+The output is the same on every run, so the tests are repeatable.
 
     make_synthetic.py OUT_DIR
 """
@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageCms
 
-from common import EXIF_ORIENTATION, write_png
+from reference import EXIF_ORIENTATION, write_png
 
 DISPLAY_P3 = Path("/System/Library/ColorSync/Profiles/Display P3.icc")
 

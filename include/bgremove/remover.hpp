@@ -14,18 +14,17 @@
 
 namespace bgremove {
 
-// Background removal in memory, for programs that show the result before
-// saving it, like the desktop app. The CLI writes files through the same
-// steps, so saving a cutout gives the bytes the CLI would have written.
-// Warnings, such as an ICC profile that couldn't be read, go to stderr.
+// The library API the app uses. Running the model and refining the edges are
+// separate steps, because the model takes seconds and the app wants to
+// re-render edits without running it again. The command-line tool goes through
+// the same code, so both write identical files for the same image.
 
 class Session;
 
-// One image as the model saw it: everything refinement needs, so refining
-// again (another mode or bit depth) doesn't need the model.
+// An image and the model's alpha for it: everything refinement needs.
 struct Matte {
   Image source;              // decoded, EXIF orientation applied
-  std::vector<float> alpha;  // the model's 1024 x 1024 alpha, after the sigmoid
+  std::vector<float> alpha;  // the model's 1024x1024 alpha, 0 to 1
 };
 
 enum class Stage {
@@ -34,16 +33,16 @@ enum class Stage {
 };
 
 struct RemoverConfig {
-  std::string model = "general";  // the build's model, or an .onnx path, as --model
+  std::string model = "general";  // "general" (the build's model) or an .onnx path
   Device device = Device::Cpu;
   int threads = 0;             // 0 means all cores
   double max_megapixels = 64;  // larger images are refused before decoding
-  // Gets one line naming the provider that was picked. Null means say nothing.
+  // Told which device the model ended up on. May be null.
   void (*log)(const std::string&) = nullptr;
 };
 
-// Holds one model session, loaded once and kept for every image. Use it from
-// one thread at a time; the cancel flag may be set from any thread.
+// Loads the model once and keeps it, since loading takes a few seconds. Not
+// thread-safe, except that `cancel` may be set from any thread.
 class Remover {
  public:
   // Loads the model. Throws Error(Model).
@@ -52,12 +51,11 @@ class Remover {
   Remover(const Remover&) = delete;
   Remover& operator=(const Remover&) = delete;
 
-  Device device() const;  // the provider that was picked
+  Device device() const;  // where the model is running
 
-  // Decodes `path` and runs the model on it. `progress` gets each stage as it
-  // starts. Throws Error(BadInput) for unsupported, corrupt or oversized
-  // images, Error(Model) if inference fails, and Cancelled if `cancel` goes
-  // up before it's done.
+  // Decodes the image and runs the model on it. `progress` is called as each
+  // stage starts, for the app's status line. Throws Error(BadInput) for
+  // images it can't read, Error(Model) if the model fails, and Cancelled.
   Matte analyze(const std::string& path, const std::function<void(Stage)>& progress = {},
                 const std::atomic<bool>* cancel = nullptr);
 
@@ -71,14 +69,12 @@ struct CutoutOptions {
   bool mask_only = false;  // just the alpha, as a one-channel image
   int bits = 0;            // 8 or 16; 0 means the source's
   int threads = 0;         // 0 means all cores
-  const Edits* edits = nullptr;  // brush strokes on the alpha, the source's size; null for none
+  const Edits* edits = nullptr;  // brush strokes, or null
 };
 
-// Refines the matte and composes the cutout: the source's size, its color
-// channels plus straight alpha (just the alpha with mask_only), and its ICC
-// profile and EXIF. Doesn't need the model. Throws Error(BadArgs) for bad
-// options or params (edits of another size, say), and Cancelled if `cancel`
-// goes up before it's done.
+// The finished cutout: the source at full size with a straight (not
+// premultiplied) alpha channel, keeping its color profile and EXIF. Throws
+// Error(BadArgs) for bad options and Cancelled.
 Image cutout(const Matte& matte, const Params& params, const CutoutOptions& options = {},
              const std::atomic<bool>* cancel = nullptr);
 
@@ -89,15 +85,14 @@ struct Rows {
   bool empty() const { return first >= last; }
 };
 
-// A cutout being edited with brush strokes. It refines the matte once and
-// keeps the refined alpha (4 bytes a pixel), so a change to the edits only
-// renders again the strips of rows it reaches, which for a stroke is a few
-// strips rather than the whole image. Whatever the edits went through on the
-// way, image() is what cutout() gives with the latest ones.
+// A cutout being edited with the brushes. Refining a large photo takes a
+// second or more, too slow to redo per stroke, so this refines once, keeps
+// the result, and on each change re-renders only the rows the change touches.
+// image() always equals what cutout() would give with the current edits.
 class EditableCutout {
  public:
-  // Refines and renders the cutout with options.edits, if any (and doesn't
-  // keep the pointer). `matte` must outlive it. Throws as cutout() does.
+  // `matte` must outlive this. options.edits is copied. Throws as cutout()
+  // does.
   EditableCutout(const Matte& matte, const Params& params, const CutoutOptions& options = {},
                  const std::atomic<bool>* cancel = nullptr);
   ~EditableCutout();
@@ -105,26 +100,23 @@ class EditableCutout {
   EditableCutout& operator=(const EditableCutout&) = delete;
 
   const Image& image() const { return image_; }
-  const Edits& edits() const { return edits_; }  // the ones image() has
+  const Edits& edits() const { return edits_; }  // the ones image() shows
 
-  // Renders the cutout with `edits` in place of the ones it has, only where
-  // they differ, and returns the rows of image() that were rendered again
-  // (empty if the edits were the same). Throws Error(BadArgs) for edits of
-  // another size, and Cancelled if `cancel` goes up before it's done, which
-  // leaves image() partly updated until the next update.
+  // Switches to `edits` and returns the rows of image() that changed, so the
+  // app only has to redraw those. If cancelled, image() is left half-updated
+  // and the next update() finishes the job.
   Rows update(Edits edits, const std::atomic<bool>* cancel = nullptr);
 
  private:
   std::unique_ptr<Renderer> renderer_;
   Image image_;
   Edits edits_;
-  std::pair<int, int> unfinished_{0, 0};  // strips a cancelled update may have left with other edits
+  std::pair<int, int> unfinished_{0, 0};  // strips a cancelled update didn't finish
 };
 
-// Writes a cutout as `format`, with its ICC profile and its EXIF's orientation
-// set to 1. `level` is the zlib level for PNG and TIFF, the lossless preset
-// for WebP. Throws Error(Output) if the file can't be written or the format
-// can't hold the image (WebP is 8-bit only).
+// Saves a cutout. `level` is the compression level (zlib for PNG and TIFF,
+// the lossless preset for WebP). Throws Error(Output) if the file can't be
+// written, or if the format can't hold the image (WebP is 8-bit only).
 void save_cutout(const Image& cutout, const std::string& path, OutputFormat format, int level = 2,
                  int threads = 0);
 

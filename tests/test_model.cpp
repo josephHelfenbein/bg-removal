@@ -1,5 +1,6 @@
-// Needs the exported ONNX model. Checks the C++ inference path against the
-// Python reference A0 and runs the CLI end to end.
+// Tests that run the model, so they need the exported ONNX file and take a
+// few minutes. They check the C++ pipeline end to end against the Python
+// reference, which runs the same model in PyTorch.
 #include <gtest/gtest.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,14 +44,11 @@ std::string read_text(const fs::path& file) {
   return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
-// Every provider this build has. The A0 and determinism tests run on each.
+// Every device this build supports. Some tests run on each.
 std::vector<Device> devices() {
   std::vector<Device> out{Device::Cpu};
 #if defined(BGREMOVE_HAVE_CUDA)
   out.push_back(Device::Cuda);
-#endif
-#if defined(BGREMOVE_HAVE_TENSORRT)
-  out.push_back(Device::TensorRT);
 #endif
   return out;
 }
@@ -59,8 +57,9 @@ class ModelOn : public ::testing::TestWithParam<Device> {};
 
 }  // namespace
 
-// Spec: C++ A0 within 1/255 mean and 4/255 max of the Python reference, in
-// FP32 on every provider.
+// The model's output through ONNX Runtime (A0) against PyTorch's: within
+// 1/255 on average and 4/255 at worst, on every device the build has. This
+// catches export mistakes and preprocessing that differs from the reference.
 TEST_P(ModelOn, AlphaMatchesPythonReference) {
   SessionConfig config;
   config.device = GetParam();
@@ -108,8 +107,8 @@ TEST(Model, CliOutputMatchesPythonNoRefine) {
       EXPECT_EQ(exif_orientation(got.exif), 1);
     }
 
-    // Alpha against refine_ref --no-refine on the Python A0. The tolerance is
-    // the A0 one plus a quantization step.
+    // Unrefined alpha against the reference's, allowing the A0 tolerance plus
+    // one rounding step.
     const Image want = golden::read_pnm(golden::path("nobg/" + stem(name) + ".alpha.pgm"));
     const Image alpha = golden::channels(got, got.channels, 1);
     const double M = src.maxval();
@@ -139,8 +138,8 @@ TEST(Model, CliOutputMatchesPythonNoRefine) {
   fs::remove_all(dir);
 }
 
-// The refined CLI output against refine_ref on the Python A0, held to the
-// Phase 3 bound: alpha within 1/255 mean. Colors get the same bound.
+// Fully refined output against the reference's: alpha and colors within
+// 1/255 on average.
 TEST(Model, CliRefinedOutputMatchesPython) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_refined_" + std::to_string(::getpid()));
   fs::create_directories(dir);
@@ -172,8 +171,7 @@ TEST(Model, CliRefinedOutputMatchesPython) {
   fs::remove_all(dir);
 }
 
-// Spec: the same input, settings and provider give byte-identical output. On
-// TensorRT the first run may build the engine and the second loads it.
+// The same image twice gives the same file, byte for byte.
 TEST_P(ModelOn, SameInputGivesTheSameBytes) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_det_" + std::to_string(::getpid()));
   fs::create_directories(dir);
@@ -188,7 +186,7 @@ TEST_P(ModelOn, SameInputGivesTheSameBytes) {
 INSTANTIATE_TEST_SUITE_P(Devices, ModelOn, ::testing::ValuesIn(devices()),
                          [](const ::testing::TestParamInfo<Device>& info) { return device_name(info.param); });
 
-// --device auto takes the first provider that loads, best first, and says so.
+// --device auto picks the best device that works, and says which.
 TEST(Model, AutoPicksTheBestDeviceAndSaysSo) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_auto_" + std::to_string(::getpid()));
   fs::create_directories(dir);
@@ -202,7 +200,7 @@ TEST(Model, AutoPicksTheBestDeviceAndSaysSo) {
   fs::remove_all(dir);
 }
 
-// The in-memory API writes the bytes the CLI writes for the same image.
+// The app's API writes exactly what the command-line tool writes.
 TEST(RemoverModel, MatchesTheCli) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_remover_cli_" + std::to_string(::getpid()));
   fs::create_directories(dir);

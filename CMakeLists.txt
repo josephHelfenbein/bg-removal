@@ -54,7 +54,7 @@ else()
   set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 endif()
 
-# The tuned settings and the model's hash are compiled in, so the app needs no
+# The filter settings and the model's hash are compiled in, so the app needs no
 # config files. Reconfigure when either file changes.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              ${CMAKE_SOURCE_DIR}/params/params.json ${CMAKE_SOURCE_DIR}/tools/MODEL.lock)

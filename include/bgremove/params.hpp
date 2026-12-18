@@ -4,8 +4,9 @@
 
 namespace bgremove {
 
-// Edge refinement settings. The values in params/params.json were tuned on a
-// matting dataset and are compiled into the build as the defaults.
+// Edge refinement settings. The values in params/params.json were chosen by
+// comparing results on real photos, and are compiled into the build as the
+// defaults.
 struct Params {
   // The guided filter runs on a downscaled copy of big images, because at full
   // size it's slow and the result looks the same. 0 means pick the factor so

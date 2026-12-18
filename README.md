@@ -165,8 +165,9 @@ see what there is to bring back; the circle is the brush.
    PNG and TIFF are compressed on several threads, because single-threaded compression
    was one of the slowest steps for large images.
 
-The filter settings are in `params/params.json`. They were tuned on a matting dataset
-and checked on real photos, and are compiled into the app.
+The filter settings are in `params/params.json`. They were chosen by comparing results
+on a set of real photos (dark clothing on dark backgrounds, hair against busy scenes)
+and are compiled into the app.
 
 The C++ pipeline was first written in Python (in `tools/`), and the tests check that
 the two agree, so the Python version documents the math in a shorter form.
@@ -246,7 +247,7 @@ src/refine/          the guided filter, edge colors, and composing the cutout
 src/gui/             the app's window (Qt)
 src/cli/             the command-line tool
 include/bgremove/    the library's public API, which the app uses
-params/params.json   the tuned filter settings
+params/params.json   the filter settings
 docs/images/         the pictures in this README
 tests/               C++ tests (GoogleTest)
 tools/export_onnx.py downloads the model and converts it to ONNX (run by CMake)

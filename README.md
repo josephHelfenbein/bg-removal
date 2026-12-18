@@ -48,10 +48,34 @@ per image depending on the Mac and the image. Homebrew's ONNX Runtime works but 
 slower of the two builds tried; Microsoft's release is faster (pass its folder with
 `-DONNXRUNTIME_ROOT`, as on Linux below).
 
-### Linux
+### Linux, with Docker (any distribution)
 
-These steps are for Arch Linux, where the app was developed and tested. Other
-distributions need the same libraries, possibly under different package names.
+This builds the same self-contained app as the Linux download, inside Docker, so the
+only thing to install is [Docker](https://docs.docker.com/engine/install/) (you need
+to be in the `docker` group, or run it with `sudo`). It works the same on Ubuntu,
+Debian, Arch or Fedora, needs about 10 GB of free disk space, and makes an x86_64 app:
+
+```sh
+tools/package_linux_docker.sh
+cd work/release
+tar xzf BG-Remove-0.1.0-linux-x86_64.tar.gz
+BG-Remove-0.1.0-linux-x86_64/bg-remove
+```
+
+The first run takes a while: it exports the model in one container (as described in
+[What the first build does](#what-the-first-build-does)), sets up Qt and the image
+libraries in another and builds the app there, then checks the result by running it
+once. Later runs reuse the model and the build environment. The finished app runs
+the model on an NVIDIA GPU if the NVIDIA driver, CUDA 13 and cuDNN 9 are installed,
+and on the CPU otherwise. `README.txt` in the unpacked folder says how to add it to
+the applications menu.
+
+### Linux, built natively (Arch)
+
+These steps are for Arch Linux, where the app was developed. Other distributions need
+Qt 6.5 or newer, libjpeg-turbo 3.0 or newer, libtiff 4.5 or newer, and zlib-ng.
+Ubuntu and Debian don't package new enough versions of all of these, so use Docker
+there.
 
 ```sh
 sudo pacman -S --needed cmake ninja pkgconf libjpeg-turbo libspng libwebp libtiff lcms2 \
@@ -222,8 +246,8 @@ emulated and slower), on Ubuntu 22.04 so it runs on most distributions from 2022
 The image from `tools/linux/Dockerfile` has Qt, ONNX Runtime's GPU release and the
 image libraries, each pinned to a version and checksum. The tarball bundles all of them
 and the model. To use an NVIDIA GPU, the system needs the driver, CUDA 13 and cuDNN 9.
-Without them it runs on the CPU. It uses the model from `build/models/`, so build once
-first.
+Without them it runs on the CPU. It uses the model from `build/models/`, and exports
+one there first if there isn't one.
 
 Both scripts run the finished app once on a test image to check that it doesn't depend
 on anything from the build machine, and write the result to `work/release/`. The

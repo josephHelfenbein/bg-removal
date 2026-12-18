@@ -189,7 +189,9 @@ if(BGREMOVE_GUI)
     install(FILES src/gui/com.josephhelfenbein.bgremove.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES ${BGREMOVE_MODEL_PATH} DESTINATION ${CMAKE_INSTALL_DATADIR}/bgremove/models RENAME ${onnx_file})
     if(ONNXRUNTIME_ROOT)
-      file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_*.so)
+      # The library and, in the GPU release, the providers the app uses (not TensorRT's).
+      file(GLOB ort_libs ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so* ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_shared.so
+           ${ONNXRUNTIME_ROOT}/lib/libonnxruntime_providers_cuda.so)
       install(FILES ${ort_libs} DESTINATION ${CMAKE_INSTALL_LIBDIR})
       install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR} RENAME onnxruntime-LICENSE.txt)
       install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}

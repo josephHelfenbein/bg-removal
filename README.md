@@ -208,18 +208,26 @@ To build a self-contained app to hand to someone else:
 
 ```sh
 tools/package_macos.sh ONNXRUNTIME_DIR   # macOS: a .dmg with everything inside
-tools/package_linux.sh ONNXRUNTIME_DIR   # Linux: a tarball with the model and ONNX Runtime
+tools/package_linux_docker.sh            # Linux: a tarball with everything but CUDA inside
 ```
 
 On macOS, `ONNXRUNTIME_DIR` is Microsoft's macOS release
 ([onnxruntime-osx-arm64-1.32.0.tgz](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0)),
-unpacked, rather than Homebrew's copy, because it's faster. On Linux it's the GPU
-release from above.
-Each script builds the app in `build-app/`, bundles it, runs the finished app once on
-a test image to check that it doesn't depend on anything from the build machine, and
-writes the result to `work/release/`. Set `BGREMOVE_MODEL=build/models/birefnet_general_1024.onnx`
-to reuse the model from your normal build instead of exporting it again. The comments
-at the top of each script have the details.
+unpacked, rather than Homebrew's copy, because it's faster. The script builds the app
+in `build-app/`. Set `BGREMOVE_MODEL=build/models/birefnet_general_1024.onnx` to reuse
+the model from your normal build instead of exporting it again.
+
+The Linux package is built in Docker, from Linux or a Mac (where the x86_64 build is
+emulated and slower), on Ubuntu 22.04 so it runs on most distributions from 2022 on.
+The image from `tools/linux/Dockerfile` has Qt, ONNX Runtime's GPU release and the
+image libraries, each pinned to a version and checksum. The tarball bundles all of them
+and the model. To use an NVIDIA GPU, the system needs the driver, CUDA 13 and cuDNN 9.
+Without them it runs on the CPU. It uses the model from `build/models/`, so build once
+first.
+
+Both scripts run the finished app once on a test image to check that it doesn't depend
+on anything from the build machine, and write the result to `work/release/`. The
+comments at the top of each script have the details.
 
 ## The command-line tool
 

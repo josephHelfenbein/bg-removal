@@ -174,6 +174,8 @@ The app keeps two copies of each photo: the original at its full size and bit de
 an 8-bit sRGB copy shrunk to 1024x1024, the only size BiRefNet takes. Only the small
 copy goes to the network. Everything after it works from the original.
 
+![The pipeline as six steps with the real output of each: decode, shrink to 1024x1024, run BiRefNet, refine the edges (guided filter, fallback, and hair pass), fix the edge colors, and save](docs/images/pipeline.jpg)
+
 ### Running the network
 
 The image is read with libjpeg-turbo, libspng, libwebp, or libtiff and turned upright
@@ -204,6 +206,13 @@ the network's edge is soft (phased in as the share of partly transparent pixels 
 13x13 of the matte around it goes from 30% to 50%), where the photo has some contrast,
 and within a few pixels of the network's uncertain edge.
 
+![Six panels for one photo: the photo, the network's matte scaled up, the fallback weight, the softness map, the hair pass's contrast and band limit, and the final alpha](docs/images/refinement-maps.jpg)
+
+Above, the maps for a 3072x2125 photo. In (c), white is where the guided filter's result
+is kept, and darker is where it's blended back toward the network's matte. Panel (d) is
+how soft the network's edge is, and (e) is where the photo has contrast near that edge.
+The hair pass is used where both are bright.
+
 ### Edge colors, saving, and brushes
 
 A pixel at a soft edge still has some of the old background's color in it. Blur fusion
@@ -213,12 +222,28 @@ straight alpha channel, the original color profile, and (for PNG and WebP) the E
 data. Brush strokes are applied to the filtered matte before the edge colors, and only
 the 256-row strips a stroke can reach are redrawn.
 
+![Three hairlines (spiky gray hair against a street, curly hair against a white wall, and gray hair against a black stage) shown as the original photo, the model's cutout alone, with only the edge colors fixed, and with the full refinement, all over light blue](docs/images/refinement-steps.jpg)
+
+Above, three hairlines over light blue: the network's cutout alone, with only its edge
+colors fixed, and with the full refinement the app does. The middle two are what
+`--refine none` and `--refine colors` give in the [command-line
+tool](#the-command-line-tool).
+
 ### Settings
 
 The filter settings are in `params/params.json`. They were chosen by looking at seven
 real photos, mostly dark clothing on dark backgrounds and hair against busy scenes. The
 pipeline was first written in Python (`tools/reference.py` and `tools/refine_ref.py`),
 and the tests check that the two agree.
+
+### What it gets wrong
+
+Where the background shows through small gaps inside hair, the gaps stay in the cutout.
+The network treats only the fine outer strands as a soft edge and marks the rest as
+solid hair, and the refinement only works near the network's edge. Erasing the gaps
+with the brush would take the hair around them too.
+
+![A photo with gray hair against a purple backdrop, and zoomed crops of the original and the cutout, where purple still shows in the gaps inside the hair](docs/images/failure.jpg)
 
 ### References
 

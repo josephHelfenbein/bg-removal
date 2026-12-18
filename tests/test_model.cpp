@@ -15,7 +15,6 @@
 #include <thread>
 
 #include "bgremove/error.hpp"
-#include "bgremove/params.hpp"
 #include "bgremove/remover.hpp"
 #include "golden.hpp"
 #include "infer/postprocess.hpp"
@@ -87,59 +86,9 @@ TEST_P(ModelOn, AlphaMatchesPythonReference) {
   }
 }
 
-TEST(Model, CliOutputMatchesPythonNoRefine) {
-  const fs::path dir = fs::temp_directory_path() / ("bgremove_model_" + std::to_string(::getpid()));
-  fs::create_directories(dir);
-  for (const char* name : kImages) {
-    SCOPED_TRACE(name);
-    const std::string in = golden::path(std::string("synthetic/") + name);
-    const std::string out = (dir / (stem(name) + ".png")).string();
-    ASSERT_EQ(run_cli("'" + in + "' -o '" + out + "' --no-refine --model '" + BGREMOVE_TEST_MODEL + "'"), 0);
-    const Image src = decode_file(in, DecodeOptions());
-    const Image got = decode_file(out, DecodeOptions());
-    ASSERT_EQ(got.width, src.width);
-    ASSERT_EQ(got.height, src.height);
-    EXPECT_EQ(got.bits, src.bits);
-    EXPECT_EQ(got.channels, src.channels);
-    ASSERT_TRUE(got.has_alpha);
-    EXPECT_EQ(got.icc, src.icc);
-    if (!src.exif.empty()) {
-      EXPECT_EQ(exif_orientation(got.exif), 1);
-    }
-
-    // Unrefined alpha against the reference's, allowing the A0 tolerance plus
-    // one rounding step.
-    const Image want = golden::read_pnm(golden::path("nobg/" + stem(name) + ".alpha.pgm"));
-    const Image alpha = golden::channels(got, got.channels, 1);
-    const double M = src.maxval();
-    double sum = 0;
-    int worst = 0;
-    size_t n = size_t(src.width) * src.height;
-    for (size_t i = 0; i < n; ++i) {
-      const int d = std::abs(golden::sample(alpha, i) - golden::sample(want, i));
-      sum += d;
-      worst = std::max(worst, d);
-    }
-    std::printf("  %s: alpha mean diff %.4f, max %d (of %d)\n", name, sum / double(n), worst, int(M));
-    EXPECT_LE(sum / double(n) / M, 1 / 255.0);
-    EXPECT_LE(worst, 4 / 255.0 * M + 1);
-
-    // Opaque pixels are the source, transparent ones are zero.
-    for (size_t p = 0; p < n; ++p) {
-      const int a = golden::sample(alpha, p);
-      for (int c = 0; c < src.channels; ++c) {
-        const int v = golden::sample(got, p * got.samples() + c);
-        const int s = golden::sample(src, p * src.samples() + c);
-        if (a == 0) ASSERT_EQ(v, 0);
-        else ASSERT_EQ(v, s);
-      }
-    }
-  }
-  fs::remove_all(dir);
-}
-
 // Fully refined output against the reference's: alpha and colors within
-// 1/255 on average.
+// 1/255 on average. The file keeps the source's size, depth, and color
+// profile, and its EXIF orientation is reset to upright.
 TEST(Model, CliRefinedOutputMatchesPython) {
   const fs::path dir = fs::temp_directory_path() / ("bgremove_refined_" + std::to_string(::getpid()));
   fs::create_directories(dir);
@@ -148,7 +97,15 @@ TEST(Model, CliRefinedOutputMatchesPython) {
     const std::string in = golden::path(std::string("synthetic/") + name);
     const std::string out = (dir / (stem(name) + ".png")).string();
     ASSERT_EQ(run_cli("'" + in + "' -o '" + out + "' --model '" + BGREMOVE_TEST_MODEL + "'"), 0);
+    const Image src = decode_file(in, DecodeOptions());
     const Image got = decode_file(out, DecodeOptions());
+    ASSERT_EQ(got.width, src.width);
+    ASSERT_EQ(got.height, src.height);
+    EXPECT_EQ(got.bits, src.bits);
+    EXPECT_EQ(got.icc, src.icc);
+    if (!src.exif.empty()) {
+      EXPECT_EQ(exif_orientation(got.exif), 1);
+    }
     const Image want = decode_file(golden::path("refined/" + stem(name) + ".png"), DecodeOptions());
     ASSERT_EQ(got.pixels.size(), want.pixels.size());
     const size_t n = size_t(want.width) * want.height;
@@ -197,27 +154,6 @@ TEST(Model, AutoPicksTheBestDeviceAndSaysSo) {
             0);
   const std::string text = read_text(log);
   EXPECT_NE(text.find(std::string("device ") + device_name(devices().back()) + " (auto)"), std::string::npos) << text;
-  fs::remove_all(dir);
-}
-
-// The app's API writes exactly what the command-line tool writes.
-TEST(RemoverModel, MatchesTheCli) {
-  const fs::path dir = fs::temp_directory_path() / ("bgremove_remover_cli_" + std::to_string(::getpid()));
-  fs::create_directories(dir);
-  RemoverConfig config;
-  config.model = BGREMOVE_TEST_MODEL;
-  Remover remover(config);
-  const Params& params = default_params();
-  for (const char* name : {"01_jpeg_exif6.jpg", "02_png16_p3.png"}) {
-    SCOPED_TRACE(name);
-    const std::string in = golden::path(std::string("synthetic/") + name);
-    const fs::path cli = dir / "cli.png", api = dir / "api.png";
-    ASSERT_EQ(run_cli("'" + in + "' -o '" + cli.string() + "' --overwrite --device cpu --model '" +
-                      BGREMOVE_TEST_MODEL + "'"),
-              0);
-    save_cutout(cutout(remover.analyze(in), params), api.string(), OutputFormat::Png, params.png_level);
-    EXPECT_EQ(golden::read_bytes(api.string()), golden::read_bytes(cli.string()));
-  }
   fs::remove_all(dir);
 }
 

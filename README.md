@@ -19,41 +19,32 @@ Some results, with the originals on top and what the app saved underneath:
 
 ## Building and running
 
-The build downloads the model from Hugging Face the first time, so it needs an internet
+The first build downloads the model from Hugging Face, so it needs an internet
 connection, about 3 GB of free disk space, and 8 GB of RAM. After that, nothing uses the
 network.
 
 ### macOS (Apple Silicon)
-
-Install the libraries with [Homebrew](https://brew.sh), and make a Python environment
-for the model download:
 
 ```sh
 brew install cmake ninja pkgconf jpeg-turbo libspng webp libtiff little-cms2 zlib-ng \
              onnxruntime qtbase python@3.12
 /opt/homebrew/bin/python3.12 -m venv .venv
 .venv/bin/pip install -r tools/requirements.txt
-```
-
-Then build and run:
-
-```sh
 cmake -G Ninja -B build
 ninja -C build
 open "build/BG Remove.app"
 ```
 
-On a Mac the model runs on the CPU, which takes from a few seconds to half a minute
-per image depending on the Mac and the image. Homebrew's ONNX Runtime works but was the
-slower of the two builds tried; Microsoft's release is faster (pass its folder with
-`-DONNXRUNTIME_ROOT`, as on Linux below).
+The model runs on the CPU, which takes from a few seconds to half a minute per image
+depending on the Mac and the image. Microsoft's ONNX Runtime release is faster than
+Homebrew's; to use it, pass its folder with `-DONNXRUNTIME_ROOT`.
 
 ### Linux, with Docker (any distribution)
 
-This builds the same self-contained app as the Linux download, inside Docker, so the
-only thing to install is [Docker](https://docs.docker.com/engine/install/) (you need
-to be in the `docker` group, or run it with `sudo`). It works the same on Ubuntu,
-Debian, Arch, or Fedora, needs about 10 GB of free disk space, and makes an x86_64 app:
+This builds the same self-contained x86_64 app as the Linux download, inside Docker, so
+[Docker](https://docs.docker.com/engine/install/) is the only thing to install (you need
+to be in the `docker` group, or use `sudo`). It works on Ubuntu, Debian, Arch, or Fedora
+and needs about 10 GB of free disk space:
 
 ```sh
 tools/package_linux_docker.sh
@@ -62,73 +53,50 @@ tar xzf BG-Remove-0.1.0-linux-x86_64.tar.gz
 BG-Remove-0.1.0-linux-x86_64/bg-remove
 ```
 
-The first run takes a while: it exports the model in one container (as described in
-[What the first build does](#what-the-first-build-does)), sets up Qt and the image
-libraries in another, builds the app there, and checks the result by running it once.
-Later runs reuse the model and the build environment. The finished app runs the model on
-an NVIDIA GPU if the NVIDIA driver, CUDA 13, and cuDNN 9 are installed, and on the CPU
-otherwise. `README.txt` in the unpacked folder says how to add it to the applications
-menu.
+The first run takes a while, since it exports the model and sets up Qt and the image
+libraries; later runs reuse both. The app runs the model on an NVIDIA GPU if the driver,
+CUDA 13, and cuDNN 9 are installed, and on the CPU otherwise. `README.txt` in the
+unpacked folder says how to add it to the applications menu.
 
 ### Linux, built natively (Arch)
 
-These steps are for Arch Linux, where the app was developed. Other distributions need
-Qt 6.5 or newer, libjpeg-turbo 3.0 or newer, libtiff 4.5 or newer, and zlib-ng.
-Ubuntu and Debian don't package new enough versions of all of these, so use Docker
-there.
+These steps are for Arch, where the app was developed. Other distributions need Qt 6.5,
+libjpeg-turbo 3.0, and libtiff 4.5 or newer, plus zlib-ng. Ubuntu and Debian don't
+package all of these, so use Docker there.
 
 ```sh
 sudo pacman -S --needed cmake ninja pkgconf libjpeg-turbo libspng libwebp libtiff lcms2 \
                         zlib-ng qt6-base qt6-wayland uv
-uv python install 3.12
+uv python install 3.12    # the pinned Python packages need 3.12, which Arch lacks
 $(uv python find 3.12) -m venv .venv
 .venv/bin/pip install -r tools/requirements.txt
 ```
 
-(The Python packages are pinned to versions tested on Python 3.12, which Arch no
-longer packages, so this uses [uv](https://docs.astral.sh/uv/) to get it.)
-
-ONNX Runtime comes from Microsoft's release, unpacked anywhere outside the repo. Pick
-the CPU version, or the GPU version if you have an NVIDIA card:
+ONNX Runtime comes from Microsoft's release, unpacked anywhere outside the repo:
 
 ```sh
-mkdir -p ~/.local/opt && cd ~/.local/opt
-# CPU:
-curl -LO https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz
-tar xzf onnxruntime-linux-x64-1.32.0.tgz
-# or NVIDIA GPU (also: sudo pacman -S cuda cudnn):
-curl -LO https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-gpu_cuda13-1.32.0.tgz
-tar xzf onnxruntime-linux-x64-gpu_cuda13-1.32.0.tgz
-cd -
-```
-
-Then build, pointing CMake at it, and run:
-
-```sh
+mkdir -p ~/.local/opt
+curl -L https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz \
+  | tar xz -C ~/.local/opt
 cmake -G Ninja -B build -DONNXRUNTIME_ROOT=$HOME/.local/opt/onnxruntime-linux-x64-1.32.0
-# or, for the GPU version:
-cmake -G Ninja -B build -DONNXRUNTIME_ROOT=$HOME/.local/opt/onnxruntime-linux-x64-gpu_cuda13-1.32.0 \
-      -DBGREMOVE_ENABLE_CUDA=ON
 ninja -C build
 build/bg-remove
 ```
 
-A CUDA build runs the model on the GPU when it can, and falls back to the CPU (saying
-why on the terminal) when the driver, CUDA 13, or cuDNN 9 is missing.
-
-It was tested with CMake 4.5, GCC 16, Qt 6.12, ONNX Runtime 1.32, and CUDA 13.5 with
-cuDNN 9.28 on an RTX 4070.
+For an NVIDIA GPU, install `cuda` and `cudnn`, use
+`onnxruntime-linux-x64-gpu_cuda13-1.32.0` in both places instead, and add
+`-DBGREMOVE_ENABLE_CUDA=ON`. That build falls back to the CPU, saying why on the
+terminal, if the driver, CUDA 13, or cuDNN 9 is missing. It was tested with CMake 4.5,
+GCC 16, Qt 6.12, ONNX Runtime 1.32, and CUDA 13.5 with cuDNN 9.28 on an RTX 4070.
 
 ### What the first build does
 
-The first `cmake` in a build folder runs `tools/export_onnx.py`. That downloads
-BiRefNet (450 MB) at the exact revision pinned in `tools/MODEL.lock`, checks its hash,
-and converts it to the ONNX format the app runs, writing
-`build/models/birefnet_general_1024.onnx` (929 MB). It takes about half a minute and
-7 GB of RAM after the download. Later builds reuse the file.
-
-BiRefNet is only published as PyTorch weights, which is why the build needs Python.
-The app itself doesn't use Python.
+The first `cmake` in a build folder runs `tools/export_onnx.py`, which downloads
+BiRefNet (450 MB) at the revision pinned in `tools/MODEL.lock`, checks its hash, and
+converts it to `build/models/birefnet_general_1024.onnx` (929 MB). That takes about half
+a minute and 7 GB of RAM after the download, and later builds reuse the file. BiRefNet
+is only published as PyTorch weights, which is why the build needs Python; the app
+itself doesn't.
 
 ### Build options
 
@@ -269,7 +237,7 @@ on Arch) and a few more Python packages:
 .venv/bin/pip install -r tools/requirements-tests.txt
 cmake -G Ninja -B build -DBGREMOVE_BUILD_TESTS=ON
 ninja -C build
-ctest --test-dir build           # C++ tests, about 10 minutes
+ctest --test-dir build           # C++ tests, about 8 minutes
 .venv/bin/python -m pytest -q    # tests of the Python reference
 ```
 

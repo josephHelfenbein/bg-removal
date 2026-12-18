@@ -16,8 +16,8 @@ OUT_DIR/refine/    images with a made-up model output (so no model is needed)
                    and the reference's refined result, with two settings.
 OUT_DIR/a0/        with --a0: the real model's output for each synthetic
                    image, from PyTorch on the CPU (cached in work/a0_cache/,
-                   since it takes a while), plus the reference's unrefined
-                   (nobg/) and refined (refined/) results.
+                   since it takes a while), plus the reference's refined
+                   result (refined/).
 
 Does nothing if OUT_DIR was already written by the same version of this
 script.
@@ -292,7 +292,7 @@ def synthetic_cases(out: Path, with_a0: bool) -> None:
         write_pnm(out / "model_image" / f"{p.stem}.ppm", np.asarray(reference.model_image(reference.decode(p))))
     if not with_a0:
         return
-    for d in ("a0", "nobg", "refined"):
+    for d in ("a0", "refined"):
         (out / d).mkdir(exist_ok=True)
     params = reference.load_params()
     model = None
@@ -307,8 +307,6 @@ def synthetic_cases(out: Path, with_a0: bool) -> None:
             np.save(cache, a0)
         a0.astype("<f4").tofile(out / "a0" / f"{p.stem}.f32")
         src = reference.decode(p)
-        _, _, aq = refine_ref.refine(src, a0, params, no_refine=True)
-        write_pnm(out / "nobg" / f"{p.stem}.alpha.pgm", aq)
         _, F, aq = refine_ref.refine(src, a0, params)
         reference.write_png(out / "refined" / f"{p.stem}.png", refine_ref.compose(src, F, aq))
 

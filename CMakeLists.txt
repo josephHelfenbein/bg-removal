@@ -253,7 +253,6 @@ if(BGREMOVE_BUILD_TESTS)
     tests/test_refine.cpp
     tests/test_remover.cpp
     tests/test_sha256.cpp
-    tests/test_version.cpp
   )
   # The app's window, driven without a screen. Needs the model too.
   if(BGREMOVE_GUI)

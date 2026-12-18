@@ -40,7 +40,7 @@ TEST(Params, MissingKeysKeepTheBase) {
 
 TEST(Params, RejectsBadInput) {
   for (const char* bad : {"", "{", "[]", R"({"eps": })", R"({"eps": 1,})", R"({"nope": 1})",
-                          R"({"png_level": 10})", R"({"png_level": 2.5})", R"({"tau0": 0})",
+                          R"({"png_level": 10})", R"({"png_level": 2.5})", R"({"no_such_setting": 0})",
                           R"({"eps": 1} trailing)", R"({"eps": 1, "eps": 2})", R"({"blur_size_1": 0})",
                           R"({"fallback": 1})", R"({"fallback_low": 0.8})", R"({"fallback_high": 1.5})",
                           R"({"fallback_low": -0.1})", R"({"fallback_low": 0.5, "fallback_high": 0.5})",

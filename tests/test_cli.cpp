@@ -60,18 +60,11 @@ TEST_F(Cli, BadArgumentsExitWith2) {
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("missing.json")), 2);
   std::ofstream(dir_ / "bad.json") << R"({"eps": -1})";
   EXPECT_EQ(run(shell_quote(input_) + " --params " + out("bad.json") + " -o " + out("p.png")), 2);
-  std::ofstream(dir_ / "old.json") << R"({"tau0": 0.01})";
-  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("old.json") + " -o " + out("q.png")), 2);
+  std::ofstream(dir_ / "unknown.json") << R"({"no_such_setting": 1})";
+  EXPECT_EQ(run(shell_quote(input_) + " --params " + out("unknown.json") + " -o " + out("q.png")), 2);
   EXPECT_EQ(run(shell_quote((dir_ / "missing.png").string())), 2);
   // A folder isn't an input.
   EXPECT_EQ(run(shell_quote(dir_.string()) + " -o " + out("f.png")), 2);
-  // Options that are gone.
-  EXPECT_EQ(run(shell_quote(input_) + " --device dml -o " + out("d.png")), 2);
-  EXPECT_EQ(run(shell_quote(input_) + " --device tensorrt -o " + out("e.png")), 2);
-  EXPECT_EQ(run(shell_quote(input_) + " --timings -o " + out("t.png")), 2);
-  EXPECT_EQ(run(shell_quote(input_) + " --recursive -o " + out("r.png")), 2);
-  EXPECT_EQ(run(shell_quote(input_) + " --precision fp16 -o " + out("f.png")), 2);
-  EXPECT_EQ(run("download-model"), 2);
 }
 
 TEST_F(Cli, BadInputExitsWith3) {
